@@ -114,6 +114,20 @@ unsafe:
   - path: /var/vcap/jobs/*/config/indicators.yml
 ```
 
+An unrestricted volume whose path is a character or block device on the host
+(for example `/dev/watchdog` or `/dev/fuse`) is mounted without `nodev`, and
+the container's device rules allow that device: read and write when the volume
+is `writable`, read only otherwise. Other devices stay blocked. The process
+still needs file permissions on the device node, so a job that runs as `vcap`
+usually changes its owner in a pre-start script.
+
+```yaml
+unsafe:
+  unrestricted_volumes:
+  - path: /dev/watchdog
+    writable: true
+```
+
 ### Example
 
 ```yaml

@@ -66,6 +66,14 @@ func AllowWrites() MountOption {
 	}
 }
 
+// AllowDevices allows device nodes on a mount to be opened. It maps to the
+// dev/nodev mount option.
+func AllowDevices() MountOption {
+	return func(options *mountOptions) {
+		options.dev = true
+	}
+}
+
 // WithRecursiveBind mounts other bind mounts in the source to the destination
 // recursively. It maps to the bind/rbind mount option.
 func WithRecursiveBind() MountOption {
