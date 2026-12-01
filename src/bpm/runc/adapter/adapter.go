@@ -1,3 +1,6 @@
+// @AI-Generated
+// Modified with AI assistance
+
 // Copyright (C) 2017-Present CloudFoundry.org Foundation, Inc. All rights reserved.
 //
 // This program and the accompanying materials are made available under
@@ -68,6 +71,8 @@ func NewRuncAdapter(features sysfeat.Features, glob GlobFunc, mountSharer MountS
 	}
 }
 
+// CreateJobPrerequisites prepares the job directories and additional volumes
+// and returns open stdout and stderr log files.
 func (a *RuncAdapter) CreateJobPrerequisites(
 	bpmCfg *config.BPMConfig,
 	procCfg *config.ProcessConfig,
@@ -90,13 +95,11 @@ func (a *RuncAdapter) CreateJobPrerequisites(
 			continue
 		}
 
-		fi, err := os.Lstat(vol.Path)
+		fi, err := lstatVolumePath(vol.Path)
 		if os.IsNotExist(err) {
 			dirsToCreate = append(dirsToCreate, vol.Path)
 		} else if err != nil {
 			return nil, nil, err
-		} else if fi.Mode()&os.ModeSymlink != 0 {
-			return nil, nil, fmt.Errorf("refusing to configure additional volume at symlink %s", vol.Path)
 		} else {
 			if fi.IsDir() && fi.Mode() != 0700 {
 				if err := safeio.Lchmod(vol.Path, 0700); err != nil {
@@ -145,12 +148,30 @@ func (a *RuncAdapter) CreateJobPrerequisites(
 	return createLogFiles(bpmCfg, user)
 }
 
+// lstatVolumePath inspects a volume path and rejects a symlink at the leaf.
+func lstatVolumePath(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("refusing to configure additional volume at symlink %s", path)
+	}
+	return info, nil
+}
+
 func (a *RuncAdapter) makeShared(volume config.Volume) error {
 	held, err := a.locker.LockVolume(volume.Path)
 	if err != nil {
 		return err
 	}
 	defer held.Unlock() //nolint:errcheck
+
+	if !volume.MountOnly {
+		if _, err := lstatVolumePath(volume.Path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 
 	if err := a.shareMount(volume.Path); err != nil {
 		return err

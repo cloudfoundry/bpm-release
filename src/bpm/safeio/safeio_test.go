@@ -1,3 +1,6 @@
+// @AI-Generated
+// Modified with AI assistance
+
 // Copyright (C) 2026-Present CloudFoundry.org Foundation, Inc. All rights reserved.
 //
 // This program and the accompanying materials are made available under
@@ -287,6 +290,16 @@ var _ = Describe("MkdirAllChown", func() {
 		})
 	})
 
+	Context("when an absolute path contains a parent component", func() {
+		It("rejects the path before creating a directory", func() {
+			path := tmpDir + "/missing/../newdir"
+
+			err := safeio.MkdirAllChown(path, uid, gid)
+			Expect(err).To(MatchError(ContainSubstring("non-canonical path")))
+			Expect(filepath.Join(tmpDir, "newdir")).NotTo(BeADirectory())
+		})
+	})
+
 	Context("when the path is the filesystem root", func() {
 		It("returns an error", func() {
 			err := safeio.MkdirAllChown("/", uid, gid)
@@ -367,6 +380,26 @@ var _ = Describe("MkdirAllChown", func() {
 			info, err := os.Lstat(filepath.Join(target, "log", "test-job"))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(info.IsDir()).To(BeTrue())
+		})
+
+		It("walks an absolute target with a trusted relative link inside it", func() {
+			target := filepath.Join(tmpDir, "data", "log")
+			sysDir := filepath.Join(tmpDir, "sys")
+			Expect(os.MkdirAll(target, 0755)).To(Succeed())
+			Expect(os.Mkdir(sysDir, 0755)).To(Succeed())
+			Expect(os.Symlink("../data/log", filepath.Join(sysDir, "log"))).To(Succeed())
+			Expect(os.Symlink(filepath.Join(sysDir, "log"), filepath.Join(tmpDir, "alias"))).To(Succeed())
+
+			Expect(safeio.MkdirAllChown(filepath.Join(tmpDir, "alias", "job"), uid, gid)).To(Succeed())
+			Expect(filepath.Join(target, "job")).To(BeADirectory())
+		})
+
+		It("returns ELOOP for a cycle of trusted links", func() {
+			Expect(os.Symlink("second", filepath.Join(tmpDir, "first"))).To(Succeed())
+			Expect(os.Symlink("first", filepath.Join(tmpDir, "second"))).To(Succeed())
+
+			err := safeio.MkdirAllChown(filepath.Join(tmpDir, "first", "job"), uid, gid)
+			Expect(errors.Is(err, unix.ELOOP)).To(BeTrue())
 		})
 
 		It("refuses a root-owned symlink whose parent is group-writable", func() {
