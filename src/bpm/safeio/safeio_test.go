@@ -394,6 +394,34 @@ var _ = Describe("MkdirAllChown", func() {
 			Expect(filepath.Join(target, "job")).To(BeADirectory())
 		})
 
+		It("rejects a nested link in a group-writable directory", func() {
+			target := filepath.Join(tmpDir, "target.txt")
+			Expect(os.WriteFile(target, []byte("target"), 0640)).To(Succeed())
+			before, err := os.Stat(target)
+			Expect(err).NotTo(HaveOccurred())
+			beforeOwner := before.Sys().(*syscall.Stat_t)
+
+			writable := filepath.Join(tmpDir, "writable")
+			Expect(os.Mkdir(writable, 0775)).To(Succeed())
+			Expect(os.Chmod(writable, 0775)).To(Succeed())
+			nestedLink := filepath.Join(writable, "nested")
+			Expect(os.Symlink(target, nestedLink)).To(Succeed())
+			alias := filepath.Join(tmpDir, "alias")
+			Expect(os.Symlink(nestedLink, alias)).To(Succeed())
+
+			// The regular file cannot act as an intermediate directory. The
+			// error must still come from rejecting the nested link.
+			err = safeio.MkdirAllChown(filepath.Join(alias, "job"), uid, gid)
+			Expect(err).To(MatchError(ContainSubstring("refusing to create directory through symlink")))
+
+			after, err := os.Stat(target)
+			Expect(err).NotTo(HaveOccurred())
+			afterOwner := after.Sys().(*syscall.Stat_t)
+			Expect(afterOwner.Uid).To(Equal(beforeOwner.Uid))
+			Expect(afterOwner.Gid).To(Equal(beforeOwner.Gid))
+			Expect(after.Mode()).To(Equal(before.Mode()))
+		})
+
 		It("returns ELOOP for a cycle of trusted links", func() {
 			Expect(os.Symlink("second", filepath.Join(tmpDir, "first"))).To(Succeed())
 			Expect(os.Symlink("first", filepath.Join(tmpDir, "second"))).To(Succeed())
