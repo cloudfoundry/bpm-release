@@ -1,3 +1,6 @@
+// @AI-Generated
+// Modified with AI assistance
+
 // Copyright (C) 2026-Present CloudFoundry.org Foundation, Inc. All rights reserved.
 //
 // This program and the accompanying materials are made available under
@@ -15,9 +18,7 @@
 
 // Package safeio provides helpers for performing privileged file operations
 // against paths that live in directories writable by less-privileged users
-// (e.g. job log directories). The helpers use O_NOFOLLOW, Lstat, and lchown
-// so that a pre-planted symlink cannot redirect the operation onto an
-// arbitrary host file. MkdirAllChown, Lchown, and Lchmod walk and check every
+// (e.g. job log directories). MkdirAllChown, Lchown, and Lchmod walk and check every
 // path component to ensure symlinks cannot redirect privileged operations;
 // OpenAppendChown operates on an existing parent and guards the leaf.
 package safeio
@@ -67,8 +68,9 @@ func OpenAppendChown(path string, uid, gid int, perm os.FileMode) (*os.File, err
 // unprivileged user (vcap) that can create and replace entries in directories
 // that user owns. Such a process can neither create a root-owned symlink nor
 // replace one that sits in a directory only root can write to. A symlink is
-// therefore safe to follow exactly when the link itself is root-owned and its
-// parent directory is root-owned and not group- or other-writable.
+// eligible for traversal when the link itself is root-owned and its parent
+// directory is root-owned and not group- or other-writable. The target path
+// must independently pass the same checks.
 //
 // This is a structural property rather than a hardcoded path allowlist on
 // purpose. BOSH roots are configurable (see bosh.Path, which exists so several
@@ -89,44 +91,100 @@ func trustedSymlinkComponent(parent int, linkStat *unix.Stat_t) bool {
 	return parentStat.Uid == 0 && parentStat.Mode&(unix.S_IWGRP|unix.S_IWOTH) == 0
 }
 
-// splitAbsPath splits an absolute path into its components.
+// splitAbsPath splits a canonical absolute path into its components.
 func splitAbsPath(path, op string) ([]string, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("refusing to %s at relative path %s", op, path)
 	}
 
-	cleanPath := filepath.Clean(path)
-	if cleanPath == "/" {
+	if path == "/" {
 		return nil, fmt.Errorf("refusing to %s at /", op)
 	}
+	if filepath.Clean(path) != path {
+		return nil, fmt.Errorf("refusing to %s at non-canonical path %s", op, path)
+	}
 
-	return strings.Split(strings.TrimPrefix(cleanPath, "/"), "/"), nil
+	return strings.Split(strings.TrimPrefix(path, "/"), "/"), nil
 }
 
-func openDirComponent(parent int, component string, followTrusted bool, path, refusal string) (int, error) {
+const (
+	dirOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	maxSymlinks  = 40
+)
+
+// openDirComponent opens a directory relative to parent. It resolves a trusted
+// symlink only when followTrusted is true. The caller closes the returned descriptor.
+func openDirComponent(parent int, component string, followTrusted bool, path, refusal string, linksRemaining *int) (int, error) {
+	entry, err := unix.Openat(parent, component, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer func() { _ = unix.Close(entry) }() //nolint:errcheck
+
 	var st unix.Stat_t
-	if err := unix.Fstatat(parent, component, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	if err := unix.Fstat(entry, &st); err != nil {
 		return -1, fmt.Errorf("stat %s: %w", path, err)
 	}
 
-	openFlags := unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFLNK:
 		if !followTrusted || !trustedSymlinkComponent(parent, &st) {
 			return -1, fmt.Errorf("refusing to %s at %s", refusal, path)
 		}
+		if *linksRemaining == 0 {
+			return -1, fmt.Errorf("resolve %s: %w", path, unix.ELOOP)
+		}
+		*linksRemaining -= 1
+		return openLinkTarget(parent, entry, path, refusal, linksRemaining)
 	case unix.S_IFDIR:
-		openFlags |= unix.O_NOFOLLOW
+		child, err := unix.Openat(entry, ".", dirOpenFlags, 0)
+		if err != nil {
+			return -1, fmt.Errorf("open %s: %w", path, err)
+		}
+		return child, nil
 	default:
 		return -1, fmt.Errorf("path component %s of %s exists and is not a directory", component, path)
 	}
+}
 
-	child, err := unix.Openat(parent, component, openFlags, 0)
+// openLinkTarget reads the pinned symlink and walks its target from the link's
+// parent or from / for an absolute target. The caller closes the result.
+func openLinkTarget(parent, link int, path, refusal string, linksRemaining *int) (int, error) {
+	var targetBuffer [unix.PathMax]byte
+	size, err := unix.Readlinkat(link, "", targetBuffer[:])
 	if err != nil {
-		return -1, fmt.Errorf("open %s: %w", path, err)
+		return -1, fmt.Errorf("read symlink in %s: %w", path, err)
+	}
+	if size == len(targetBuffer) {
+		return -1, fmt.Errorf("read symlink in %s: %w", path, unix.ENAMETOOLONG)
 	}
 
-	return child, nil
+	target := string(targetBuffer[:size])
+	start := "."
+	if filepath.IsAbs(target) {
+		start = "/"
+	}
+
+	dir, err := unix.Openat(parent, start, dirOpenFlags, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open symlink target in %s: %w", path, err)
+	}
+
+	// Walk .. relative to the directory reached so far, after resolving any
+	// preceding symlink. Lexical cleaning would change that meaning.
+	for component := range strings.SplitSeq(target, "/") {
+		if component == "" || component == "." {
+			continue
+		}
+		child, err := openDirComponent(dir, component, true, path, refusal, linksRemaining)
+		_ = unix.Close(dir) //nolint:errcheck
+		if err != nil {
+			return -1, err
+		}
+		dir = child
+	}
+
+	return dir, nil
 }
 
 // openLeafParent walks every component of path except the leaf and returns a
@@ -142,14 +200,15 @@ func openLeafParent(path, op string) (int, string, unix.Stat_t, error) {
 		return -1, "", st, err
 	}
 
-	parent, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	parent, err := unix.Open("/", dirOpenFlags, 0)
 	if err != nil {
 		return -1, "", st, fmt.Errorf("open /: %w", err)
 	}
 
 	refusal := op + " symlink"
+	linksRemaining := maxSymlinks
 	for _, component := range components[:len(components)-1] {
-		child, err := openDirComponent(parent, component, true, path, refusal)
+		child, err := openDirComponent(parent, component, true, path, refusal, &linksRemaining)
 		_ = unix.Close(parent) //nolint:errcheck
 		if err != nil {
 			return -1, "", st, err
@@ -170,15 +229,11 @@ func openLeafParent(path, op string) (int, string, unix.Stat_t, error) {
 	return parent, leaf, st, nil
 }
 
-// MkdirAllChown creates a directory (and any parent directories) with 0700
-// permissions and chowns the leaf directory to the specified uid and gid.
+// MkdirAllChown creates a directory at a canonical absolute path. It creates
+// missing components with 0700 permissions and chowns the leaf to uid and gid.
 //
-// The path is walked one component at a time from the filesystem root, and
-// components are opened with O_NOFOLLOW except for trusted intermediate
-// symlinks. Checking only the leaf is not sufficient: an attacker who can
-// plant a symlink at an intermediate component redirects the whole subtree,
-// so MkdirAll would create the leaf under the symlink's target and the
-// subsequent chown would hand that target to uid/gid.
+// The path and any trusted symlink targets are walked one component at a time
+// using directory descriptors and O_NOFOLLOW.
 //
 // The final chown is issued against the open directory descriptor (fchown(2)),
 // so the path cannot be swapped between the walk and the ownership change.
@@ -192,19 +247,20 @@ func MkdirAllChown(path string, uid, gid int) error {
 		return err
 	}
 
-	parent, err := unix.Open("/", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	parent, err := unix.Open("/", dirOpenFlags, 0)
 	if err != nil {
 		return fmt.Errorf("open /: %w", err)
 	}
 	defer func() { _ = unix.Close(parent) }() //nolint:errcheck
 
+	linksRemaining := maxSymlinks
 	for i, component := range components {
 		if err := unix.Mkdirat(parent, component, 0700); err != nil && !errors.Is(err, unix.EEXIST) {
 			return fmt.Errorf("mkdir %s: %w", path, err)
 		}
 
 		isLeaf := i == len(components)-1
-		child, err := openDirComponent(parent, component, !isLeaf, path, "create directory through symlink")
+		child, err := openDirComponent(parent, component, !isLeaf, path, "create directory through symlink", &linksRemaining)
 		if err != nil {
 			return err
 		}
@@ -216,10 +272,9 @@ func MkdirAllChown(path string, uid, gid int) error {
 	return unix.Fchown(parent, uid, gid)
 }
 
-// Lchown changes the ownership of the named file or directory without following
-// symbolic links. It walks every path component, refusing a symlink at the leaf
-// outright and following one at an intermediate component only when
-// trustedSymlinkComponent allows it.
+// Lchown changes the ownership of a file or directory at a canonical absolute
+// path. It refuses a symlink at the leaf and follows only trusted intermediate
+// symlinks while walking the path and any symlink targets.
 func Lchown(path string, uid, gid int) error {
 	parent, leaf, st, err := openLeafParent(path, "chown")
 	if err != nil {
@@ -240,10 +295,9 @@ func Lchown(path string, uid, gid int) error {
 	return unix.Fchown(child, uid, gid)
 }
 
-// Lchmod changes the mode of the named file or directory without following
-// symbolic links. It walks every path component, refusing a symlink at the leaf
-// outright and following one at an intermediate component only when
-// trustedSymlinkComponent allows it.
+// Lchmod changes the mode of a file or directory at a canonical absolute path.
+// It refuses a symlink at the leaf and follows only trusted intermediate
+// symlinks while walking the path and any symlink targets.
 func Lchmod(path string, mode uint32) error {
 	parent, leaf, st, err := openLeafParent(path, "chmod")
 	if err != nil {

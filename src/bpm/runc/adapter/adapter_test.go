@@ -1,3 +1,6 @@
+// @AI-Generated
+// Modified with AI assistance
+
 // Copyright (C) 2017-Present CloudFoundry.org Foundation, Inc. All rights reserved.
 //
 // This program and the accompanying materials are made available under
@@ -234,6 +237,50 @@ var _ = Describe("RuncAdapter", func() {
 				contents, readErr := os.ReadFile(sentinelFile)
 				Expect(readErr).NotTo(HaveOccurred())
 				Expect(string(contents)).To(Equal("protected"))
+			})
+
+			It("leaves the target file's UID and GID unchanged", func() {
+				if os.Getuid() != 0 {
+					Skip("requires root to request a different file owner")
+				}
+
+				before, err := os.Stat(sentinelFile)
+				Expect(err).NotTo(HaveOccurred())
+				owner := before.Sys().(*syscall.Stat_t)
+				Expect(user.UID).NotTo(Equal(owner.Uid))
+				Expect(user.GID).NotTo(Equal(owner.Gid))
+
+				_, _, err = runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+				Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink")))
+
+				after, err := os.Stat(sentinelFile)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(after.Sys().(*syscall.Stat_t).Uid).To(Equal(owner.Uid))
+				Expect(after.Sys().(*syscall.Stat_t).Gid).To(Equal(owner.Gid))
+			})
+
+			Context("when the volume is shared", func() {
+				BeforeEach(func() {
+					procCfg.AdditionalVolumes[len(procCfg.AdditionalVolumes)-1].Shared = true
+				})
+
+				It("rejects the volume before calling the mount sharer", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink")))
+					Expect(mountSharer.sharedMounts).To(BeEmpty())
+				})
+
+				Context("when the volume is mount only", func() {
+					BeforeEach(func() {
+						procCfg.AdditionalVolumes[len(procCfg.AdditionalVolumes)-1].MountOnly = true
+					})
+
+					It("passes the volume to the mount sharer", func() {
+						_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(mountSharer.sharedMounts).To(ConsistOf(symlinkPath))
+					})
+				})
 			})
 		})
 
