@@ -47,7 +47,9 @@ const (
 // of paths or an error if the search failed.
 type GlobFunc func(string) ([]string, error)
 
-type MountShare func(string) error
+// MountShare makes a volume shared using its pinned file when provided.
+// Mount-only volumes pass a nil file and use the configured path.
+type MountShare func(path string, volume *os.File) error
 
 type VolumeLocker interface {
 	LockVolume(string) (hostlock.LockedLock, error)
@@ -167,17 +169,17 @@ func (a *RuncAdapter) makeShared(volume config.Volume) error {
 	}
 	defer held.Unlock() //nolint:errcheck
 
-	if !volume.MountOnly {
-		if _, err := lstatVolumePath(volume.Path); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+	if volume.MountOnly {
+		return a.shareMount(volume.Path, nil)
 	}
 
-	if err := a.shareMount(volume.Path); err != nil {
+	pinned, err := safeio.OpenVolume(volume.Path)
+	if err != nil {
 		return err
 	}
+	defer func() { _ = pinned.Close() }() //nolint:errcheck
 
-	return nil
+	return a.shareMount(volume.Path, pinned)
 }
 
 func createDirs(dirs []string, user specs.User) error {

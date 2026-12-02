@@ -266,7 +266,7 @@ var _ = Describe("RuncAdapter", func() {
 
 				It("rejects the volume before calling the mount sharer", func() {
 					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
-					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink")))
+					Expect(err).To(MatchError(ContainSubstring("refusing to share symlink")))
 					Expect(mountSharer.sharedMounts).To(BeEmpty())
 				})
 
@@ -279,6 +279,7 @@ var _ = Describe("RuncAdapter", func() {
 						_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
 						Expect(err).NotTo(HaveOccurred())
 						Expect(mountSharer.sharedMounts).To(ConsistOf(symlinkPath))
+						Expect(mountSharer.pinnedVolumes).To(BeEmpty())
 					})
 				})
 			})
@@ -309,17 +310,22 @@ var _ = Describe("RuncAdapter", func() {
 
 			BeforeEach(func() {
 				sharedPath = filepath.Join(systemRoot, "share", "me")
+				Expect(os.MkdirAll(sharedPath, 0755)).To(Succeed())
 				procCfg.AdditionalVolumes = append(procCfg.AdditionalVolumes, config.Volume{
 					Path:   sharedPath,
 					Shared: true,
 				})
 			})
 
-			It("makes the directory shared after", func() {
+			It("passes a descriptor for the volume to the mount sharer", func() {
 				_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
 				Expect(err).NotTo(HaveOccurred())
 
+				info, err := os.Stat(sharedPath)
+				Expect(err).NotTo(HaveOccurred())
 				Expect(mountSharer.sharedMounts).To(ConsistOf(sharedPath))
+				Expect(mountSharer.pinnedVolumes).To(HaveLen(1))
+				Expect(os.SameFile(info, mountSharer.pinnedVolumes[0])).To(BeTrue())
 			})
 
 			It("locks the volume while it's creating it and making it shared", func() {
@@ -351,6 +357,23 @@ var _ = Describe("RuncAdapter", func() {
 				})
 			})
 
+			Context("when an intermediate component is an untrusted symlink", func() {
+				BeforeEach(func() {
+					writable := filepath.Join(systemRoot, "writable")
+					Expect(os.Mkdir(writable, 0775)).To(Succeed())
+					Expect(os.Chmod(writable, 0775)).To(Succeed())
+					link := filepath.Join(writable, "link")
+					Expect(os.Symlink("missing", link)).To(Succeed())
+					procCfg.AdditionalVolumes[len(procCfg.AdditionalVolumes)-1].Path = filepath.Join(link, "volume")
+				})
+
+				It("rejects the path before calling the mount sharer", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to share symlink")))
+					Expect(mountSharer.sharedMounts).To(BeEmpty())
+				})
+			})
+
 			Context("when the volume is also declared as mount only", func() {
 				BeforeEach(func() {
 					procCfg.AdditionalVolumes[len(procCfg.AdditionalVolumes)-1].MountOnly = true
@@ -361,6 +384,7 @@ var _ = Describe("RuncAdapter", func() {
 					Expect(err).NotTo(HaveOccurred())
 
 					Expect(mountSharer.sharedMounts).To(ConsistOf(sharedPath))
+					Expect(mountSharer.pinnedVolumes).To(BeEmpty())
 				})
 			})
 		})
@@ -1523,13 +1547,21 @@ func (l *fakeVolumeLocker) LockVolume(path string) (hostlock.LockedLock, error) 
 }
 
 type fakeMountSharer struct {
-	sharedMounts []string
-	err          error
+	sharedMounts  []string
+	pinnedVolumes []os.FileInfo
+	err           error
 }
 
-func (ms *fakeMountSharer) MakeShared(path string) error {
+func (ms *fakeMountSharer) MakeShared(path string, volume *os.File) error {
 	if ms.err != nil {
 		return ms.err
+	}
+	if volume != nil {
+		info, err := volume.Stat()
+		if err != nil {
+			return err
+		}
+		ms.pinnedVolumes = append(ms.pinnedVolumes, info)
 	}
 	ms.sharedMounts = append(ms.sharedMounts, path)
 	return nil

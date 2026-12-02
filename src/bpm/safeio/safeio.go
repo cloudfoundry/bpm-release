@@ -229,6 +229,33 @@ func openLeafParent(path, op string) (int, string, unix.Stat_t, error) {
 	return parent, leaf, st, nil
 }
 
+// OpenVolume pins an existing volume for mount setup. It follows only trusted
+// intermediate symlinks and refuses a symlink at the leaf. The caller closes it.
+func OpenVolume(path string) (*os.File, error) {
+	parent, leaf, _, err := openLeafParent(path, "share")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(parent) }() //nolint:errcheck
+
+	fd, err := unix.Openat(parent, leaf, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open volume %s: %w", path, err)
+	}
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd) //nolint:errcheck
+		return nil, fmt.Errorf("stat volume %s: %w", path, err)
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		_ = unix.Close(fd) //nolint:errcheck
+		return nil, fmt.Errorf("refusing to share symlink at %s", path)
+	}
+
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 // MkdirAllChown creates a directory at a canonical absolute path. It creates
 // missing components with 0700 permissions and chowns the leaf to uid and gid.
 //
