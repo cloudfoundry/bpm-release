@@ -29,6 +29,7 @@ import (
 	"code.cloudfoundry.org/bytefmt"
 	"code.cloudfoundry.org/lager/v3"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
 
 	"bpm/config"
 	"bpm/hostlock"
@@ -268,13 +269,27 @@ func (a *RuncAdapter) BuildSpec(
 	boshMounts := boshMounts(bpmCfg, procCfg.EphemeralDisk, procCfg.PersistentDisk)
 	ms.addMounts(boshMounts)
 	ms.addMounts(userProvidedIdentityMounts(bpmCfg, procCfg.AdditionalVolumes))
+	var deviceRules []specs.LinuxDeviceCgroup
 	if procCfg.Unsafe != nil && len(procCfg.Unsafe.UnrestrictedVolumes) > 0 {
 		expandUnrestrictedVolumes, err := a.globExpandVolumes(procCfg.Unsafe.UnrestrictedVolumes)
 		if err != nil {
 			return specs.Spec{}, err
 		}
 		filteredVolumes := filterVolumesUnderBoshMounts(boshMounts, expandUnrestrictedVolumes)
-		ms.addMounts(userProvidedIdentityMounts(bpmCfg, filteredVolumes))
+		for _, vol := range filteredVolumes {
+			opts := volumeMountOptions(vol)
+
+			rule, err := deviceRule(vol)
+			if err != nil {
+				return specs.Spec{}, err
+			}
+			if rule != nil {
+				opts = append(opts, AllowDevices())
+				deviceRules = append(deviceRules, *rule)
+			}
+
+			ms.addMounts([]specs.Mount{IdentityMount(vol.Path, opts...)})
+		}
 	}
 
 	wrappedExe, wrappedArgs := wrapWithInit(bpmCfg, procCfg)
@@ -294,6 +309,10 @@ func (a *RuncAdapter) BuildSpec(
 		specbuilder.WithNamespace("mount"),
 		specbuilder.WithNamespace("uts"),
 	)
+
+	if len(deviceRules) > 0 {
+		specbuilder.Apply(spec, specbuilder.WithDeviceRules(deviceRules))
+	}
 
 	if procCfg.Limits != nil {
 		if procCfg.Limits.Memory != nil {
@@ -438,20 +457,64 @@ func userProvidedIdentityMounts(bpmCfg *config.BPMConfig, volumes []config.Volum
 	var mounts []specs.Mount
 
 	for _, vol := range volumes {
-		opts := []MountOption{WithRecursiveBind()}
-
-		if vol.AllowExecutions {
-			opts = append(opts, AllowExec())
-		}
-
-		if vol.Writable {
-			opts = append(opts, AllowWrites())
-		}
-
-		mounts = append(mounts, IdentityMount(vol.Path, opts...))
+		mounts = append(mounts, IdentityMount(vol.Path, volumeMountOptions(vol)...))
 	}
 
 	return mounts
+}
+
+func volumeMountOptions(vol config.Volume) []MountOption {
+	opts := []MountOption{WithRecursiveBind()}
+
+	if vol.AllowExecutions {
+		opts = append(opts, AllowExec())
+	}
+
+	if vol.Writable {
+		opts = append(opts, AllowWrites())
+	}
+
+	return opts
+}
+
+// deviceRule returns a device cgroup rule allowing the volume's device when
+// the volume is a character or block device on the host, and nil otherwise.
+// runc only allows a few standard devices (null, zero, tty, ...), so a device
+// that is bind-mounted into the container cannot be opened without a rule.
+func deviceRule(vol config.Volume) (*specs.LinuxDeviceCgroup, error) {
+	var st unix.Stat_t
+	if err := unix.Stat(vol.Path, &st); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to stat unrestricted volume %s: %w", vol.Path, err)
+	}
+
+	var deviceType string
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFCHR:
+		deviceType = "c"
+	case unix.S_IFBLK:
+		deviceType = "b"
+	default:
+		return nil, nil
+	}
+
+	access := "r"
+	if vol.Writable {
+		access = "rw"
+	}
+
+	major := int64(unix.Major(uint64(st.Rdev)))
+	minor := int64(unix.Minor(uint64(st.Rdev)))
+
+	return &specs.LinuxDeviceCgroup{
+		Allow:  true,
+		Type:   deviceType,
+		Major:  &major,
+		Minor:  &minor,
+		Access: access,
+	}, nil
 }
 
 func processEnvironment(env map[string]string, cfg *config.BPMConfig) []string {

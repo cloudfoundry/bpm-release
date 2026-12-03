@@ -228,6 +228,12 @@ func WithPrivileged() SpecOption {
 	}
 }
 
+func WithDeviceRules(rules []specs.LinuxDeviceCgroup) SpecOption {
+	return func(spec *specs.Spec) {
+		spec.Linux.Resources.Devices = append(spec.Linux.Resources.Devices, rules...)
+	}
+}
+
 func WithCgroupsPath(path string) SpecOption {
 	return func(spec *specs.Spec) {
 		spec.Linux.CgroupsPath = path
