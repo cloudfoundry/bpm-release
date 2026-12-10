@@ -34,6 +34,7 @@ import (
 	"code.cloudfoundry.org/lager/v3/lagertest"
 	"github.com/onsi/gomega/types"
 	"github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
 
 	"bpm/bosh"
 	"bpm/config"
@@ -1356,6 +1357,81 @@ var _ = Describe("RuncAdapter", func() {
 					Source:      "/var/vcap/jobs/example/config/config.yml",
 					Options:     []string{"nodev", "nosuid", "noexec", "rbind", "ro"},
 				}))
+			})
+
+			It("adds no device rules for volumes that are not devices", func() {
+				spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(spec.Linux.Resources.Devices).To(BeEmpty())
+			})
+
+			Context("when a volume is a device node", func() {
+				var major, minor int64
+
+				BeforeEach(func() {
+					var st unix.Stat_t
+					Expect(unix.Stat("/dev/null", &st)).To(Succeed())
+					major = int64(unix.Major(uint64(st.Rdev)))
+					minor = int64(unix.Minor(uint64(st.Rdev)))
+
+					procCfg.Unsafe = &config.Unsafe{
+						UnrestrictedVolumes: []config.Volume{
+							{Path: "/dev/null", Writable: true, MountOnly: true},
+							{Path: "/this/is/an/unrestricted/path"},
+						},
+					}
+				})
+
+				It("mounts the device without nodev", func() {
+					spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(spec.Mounts).To(HaveMount(specs.Mount{
+						Destination: "/dev/null",
+						Type:        "bind",
+						Source:      "/dev/null",
+						Options:     []string{"dev", "nosuid", "noexec", "rbind", "rw"},
+					}))
+					Expect(spec.Mounts).To(HaveMount(specs.Mount{
+						Destination: "/this/is/an/unrestricted/path",
+						Type:        "bind",
+						Source:      "/this/is/an/unrestricted/path",
+						Options:     []string{"nodev", "nosuid", "noexec", "rbind", "ro"},
+					}))
+				})
+
+				It("allows the device in the device cgroup", func() {
+					spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(spec.Linux.Resources.Devices).To(ConsistOf(specs.LinuxDeviceCgroup{
+						Allow:  true,
+						Type:   "c",
+						Major:  &major,
+						Minor:  &minor,
+						Access: "rw",
+					}))
+				})
+
+				Context("when the volume is not writable", func() {
+					BeforeEach(func() {
+						procCfg.Unsafe.UnrestrictedVolumes[0].Writable = false
+					})
+
+					It("allows reading the device only", func() {
+						spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+						Expect(err).NotTo(HaveOccurred())
+
+						Expect(spec.Linux.Resources.Devices).To(ConsistOf(specs.LinuxDeviceCgroup{
+							Allow:  true,
+							Type:   "c",
+							Major:  &major,
+							Minor:  &minor,
+							Access: "r",
+						}))
+					})
+				})
 			})
 
 			Context("when the user requests a glob", func() {
