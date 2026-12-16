@@ -259,7 +259,7 @@ var _ = Describe("BPM run command", func() {
 		defer notify.Close() //nolint:errcheck
 		Expect(notify.SetReadDeadline(time.Now().Add(250 * time.Millisecond))).To(Succeed())
 
-		cmd := s.BPMCmd("run", errandJob)
+		cmd := s.BPMCmd("run", errandJob, "-p", "errand")
 		cmd.Env = append(cmd.Env, "NOTIFY_SOCKET="+notifyPath)
 		session, err := gexec.Start(cmd, GinkgoWriter, GinkgoWriter)
 		Expect(err).NotTo(HaveOccurred())

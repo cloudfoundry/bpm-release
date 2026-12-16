@@ -49,7 +49,7 @@ other.
 failed attempt is logged to `bpm.log` with its exit error and output. A check
 must be a single executable path. `ready_timeout` defaults to `5m` and is the
 systemd unit's `TimeoutStartSec`; BPM retries the check until the unit start
-times out.
+times out. `NOTIFY_SOCKET` alone does not enable systemd behavior.
 
 On SIGTERM, `bpm run --systemd` sends the configured shutdown signal, waits up
 to 15 seconds, and then forcefully removes the container. A requested stop
