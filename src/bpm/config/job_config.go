@@ -47,8 +47,34 @@ type ProcessConfig struct {
 	WorkDir           string            `yaml:"workdir"`
 	Unsafe            *Unsafe           `yaml:"unsafe"`
 	ShutdownSignal    string            `yaml:"shutdown_signal"`
-	ReadyCheck        string            `yaml:"ready_check"`
+	ReadyCheck        ReadyCheck        `yaml:"ready_check"`
 	ReadyTimeout      string            `yaml:"ready_timeout"`
+}
+
+// ReadyCheck is the command BPM runs inside the container to decide that a
+// process is ready. In bpm.yml it is either a single executable path or a
+// list of an executable followed by its arguments. No shell is involved.
+type ReadyCheck []string
+
+func (r *ReadyCheck) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		var path string
+		if err := value.Decode(&path); err != nil {
+			return err
+		}
+		*r = ReadyCheck{path}
+		return nil
+	case yaml.SequenceNode:
+		var argv []string
+		if err := value.Decode(&argv); err != nil {
+			return err
+		}
+		*r = ReadyCheck(argv)
+		return nil
+	default:
+		return fmt.Errorf("ready_check must be an executable path or a list of an executable and its arguments")
+	}
 }
 
 // DefaultReadyTimeout is used when a process sets no ready_timeout. BPM does
@@ -159,6 +185,10 @@ func (c *ProcessConfig) Validate(boshEnv *bosh.Env, defaultVolumes []string) err
 
 	if _, err := c.ParseReadyTimeout(); err != nil {
 		return err
+	}
+
+	if c.ReadyCheck != nil && (len(c.ReadyCheck) == 0 || c.ReadyCheck[0] == "") {
+		return errors.New("ready_check must name an executable")
 	}
 
 	return nil

@@ -216,7 +216,7 @@ func (j *RuncLifecycle) OpenShell(cfg *config.BPMConfig, stdin io.Reader, stdout
 
 // RunCheck runs a ready_check command inside the process's container and
 // returns nil only if it exits 0.
-func (j *RuncLifecycle) RunCheck(logger lager.Logger, cfg *config.BPMConfig, procCfg *config.ProcessConfig, command string, stdout, stderr io.Writer) error {
+func (j *RuncLifecycle) RunCheck(logger lager.Logger, cfg *config.BPMConfig, procCfg *config.ProcessConfig, command []string, stdout, stderr io.Writer) error {
 	user, err := j.userFinder.Lookup(usertools.VcapUser)
 	if err != nil {
 		return err
@@ -225,7 +225,7 @@ func (j *RuncLifecycle) RunCheck(logger lager.Logger, cfg *config.BPMConfig, pro
 	if err != nil {
 		return err
 	}
-	return j.runcClient.ExecCommand(cfg.ContainerID(), *spec.Process, []string{command}, stdout, stderr)
+	return j.runcClient.ExecCommand(cfg.ContainerID(), *spec.Process, command, stdout, stderr)
 }
 
 func (j *RuncLifecycle) ListProcesses() ([]*models.Process, error) {

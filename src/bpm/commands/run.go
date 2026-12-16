@@ -311,7 +311,7 @@ func notifyWhenReady(runcLifecycle *lifecycle.RuncLifecycle, procCfg *config.Pro
 	}
 	l.Info("container-running")
 
-	if procCfg.ReadyCheck != "" {
+	if len(procCfg.ReadyCheck) > 0 {
 		sendNotify(l, "STATUS=container running; waiting for ready_check")
 		for attempt := 1; ; attempt++ {
 			var out bytes.Buffer

@@ -47,7 +47,11 @@ other.
 `Type=notify`. BPM sends `READY=1` when the process is running and its optional
 `ready_check` succeeds. Checks run inside the container once per second; each
 failed attempt is logged to `bpm.log` with its exit error and output. A check
-must be a single executable path. `ready_timeout` defaults to `5m` and is the
+is either an executable path (`ready_check: /var/vcap/jobs/x/bin/ready`) or a
+list of an executable and its arguments
+(`ready_check: [/var/vcap/packages/x/bin/check, --port, "8080"]`); it is run
+directly, not through a shell, with the process's user, environment, working
+directory and volumes. `ready_timeout` defaults to `5m` and is the
 systemd unit's `TimeoutStartSec`; BPM retries the check until the unit start
 times out. `NOTIFY_SOCKET` alone does not enable systemd behavior.
 
