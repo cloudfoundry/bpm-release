@@ -14,6 +14,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	yaml "gopkg.in/yaml.v3"
 
 	"bpm/bosh"
 	"bpm/config"
@@ -55,6 +56,17 @@ var _ = Describe("ready_check and ready_timeout", func() {
 			cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: " + v + "\n")
 			Expect(cfg.Processes[0].Validate(bosh.NewEnv(""), nil)).To(HaveOccurred(), v)
 		}
+	})
+
+	It("round-trips a marshalled config without a ready_check", func() {
+		data, err := yaml.Marshal(&config.JobConfig{Processes: []*config.ProcessConfig{{Name: "a", Executable: "/bin/a"}}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).NotTo(ContainSubstring("ready_check"))
+		Expect(string(data)).NotTo(ContainSubstring("ready_timeout"))
+
+		cfg := parse(string(data))
+		Expect(cfg.Processes[0].ReadyCheck).To(BeNil())
+		Expect(cfg.Validate(bosh.NewEnv(""), nil)).To(Succeed())
 	})
 
 	It("rejects a mapping ready_check", func() {

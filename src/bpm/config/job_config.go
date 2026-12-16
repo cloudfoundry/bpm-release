@@ -47,8 +47,8 @@ type ProcessConfig struct {
 	WorkDir           string            `yaml:"workdir"`
 	Unsafe            *Unsafe           `yaml:"unsafe"`
 	ShutdownSignal    string            `yaml:"shutdown_signal"`
-	ReadyCheck        ReadyCheck        `yaml:"ready_check"`
-	ReadyTimeout      string            `yaml:"ready_timeout"`
+	ReadyCheck        ReadyCheck        `yaml:"ready_check,omitempty"`
+	ReadyTimeout      string            `yaml:"ready_timeout,omitempty"`
 }
 
 // ReadyCheck is the command BPM runs inside the container to decide that a
