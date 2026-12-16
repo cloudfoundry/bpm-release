@@ -20,9 +20,12 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -175,6 +178,102 @@ var _ = Describe("BPM run command", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Eventually(session).Should(gexec.Exit(6))
 		})
+	})
+
+	Context("when a process is already running", func() {
+		BeforeEach(func() {
+			configPath := s.Path("jobs", errandJob, "config", "bpm.yml")
+			Expect(os.MkdirAll(filepath.Dir(configPath), 0755)).To(Succeed())
+			Expect(os.WriteFile(configPath, []byte("processes:\n- name: errand\n  executable: /bin/sleep\n  args: [60]\n"), 0600)).To(Succeed())
+		})
+
+		It("allows stop while run is active and rejects a duplicate run", func() {
+			first, err := gexec.Start(s.BPMCmd("run", errandJob, "-p", "errand"), GinkgoWriter, GinkgoWriter)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(func() string {
+				cmd := s.BPMCmd("list")
+				out, err := cmd.CombinedOutput()
+				Expect(err).NotTo(HaveOccurred())
+				return string(out)
+			}).Should(ContainSubstring(errandJob))
+
+			second, err := gexec.Start(s.BPMCmd("run", errandJob, "-p", "errand"), GinkgoWriter, GinkgoWriter)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(second).Should(gexec.Exit(1))
+
+			stop, err := gexec.Start(s.BPMCmd("stop", errandJob, "-p", "errand"), GinkgoWriter, GinkgoWriter)
+			Expect(err).NotTo(HaveOccurred())
+			Eventually(stop).Should(gexec.Exit(0))
+			Eventually(first).Should(gexec.Exit())
+		})
+	})
+
+	Context("with --systemd", func() {
+		It("sends READY after ready_check and exits cleanly after SIGTERM", func() {
+			notifyPath := s.Path("notify.sock")
+			notify, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
+			Expect(err).NotTo(HaveOccurred())
+			defer notify.Close() //nolint:errcheck
+
+			jobDir := s.Path("jobs", errandJob)
+			checkPath := filepath.Join(jobDir, "bin", "ready-check")
+			Expect(os.MkdirAll(filepath.Dir(checkPath), 0755)).To(Succeed())
+			containerWorkDir := filepath.Join("/var/vcap/jobs", errandJob, "bin")
+			containerCheckPath := filepath.Join(containerWorkDir, "ready-check")
+			containerMarker := filepath.Join("/var/vcap/sys/log", errandJob, "ready-check.attempted")
+			check := fmt.Sprintf("#!/bin/sh\nif [ ! -f %q ]; then touch %q; echo waiting; exit 1; fi\ntest \"$READY_CHECK_SENTINEL\" = passed\ntest \"$PWD\" = %q\n", containerMarker, containerMarker, containerWorkDir)
+			Expect(os.WriteFile(checkPath, []byte(check), 0755)).To(Succeed())
+			configPath := s.Path("jobs", errandJob, "config", "bpm.yml")
+			Expect(os.MkdirAll(filepath.Dir(configPath), 0755)).To(Succeed())
+			Expect(os.WriteFile(configPath, []byte(fmt.Sprintf("processes:\n- name: errand\n  executable: /bin/sleep\n  args: [60]\n  workdir: %q\n  env: {READY_CHECK_SENTINEL: passed}\n  ready_check: %q\n", containerWorkDir, containerCheckPath)), 0600)).To(Succeed())
+
+			cmd := s.BPMCmd("run", "--systemd", errandJob, "-p", "errand")
+			cmd.Env = append(cmd.Env, "NOTIFY_SOCKET="+notifyPath)
+			runner, err := gexec.Start(cmd, GinkgoWriter, GinkgoWriter)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(notify.SetReadDeadline(time.Now().Add(10 * time.Second))).To(Succeed())
+			buffer := make([]byte, 512)
+			var notification string
+			for !strings.Contains(notification, "READY=1") {
+				n, _, err := notify.ReadFromUnix(buffer)
+				Expect(err).NotTo(HaveOccurred())
+				notification += string(buffer[:n])
+			}
+
+			Expect(runner.Command.Process.Signal(syscall.SIGTERM)).To(Succeed())
+			Eventually(runner).Should(gexec.Exit(0))
+			bpmLog := fileContents(s.Path("sys", "log", errandJob, "bpm.log"))()
+			Expect(bpmLog).To(ContainSubstring("workload-exit-status"))
+			Expect(bpmLog).To(ContainSubstring("ready-check-failed"))
+			Expect(bpmLog).To(ContainSubstring("ready-check-passed"))
+			Expect(bpmLog).To(ContainSubstring("waiting"))
+		})
+	})
+
+	It("does not send notifications without --systemd even if NOTIFY_SOCKET is set", func() {
+		s.LoadFixture(errandJob, "testdata/errand.yml")
+		notifyPath := s.Path("notify.sock")
+		notify, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
+		Expect(err).NotTo(HaveOccurred())
+		defer notify.Close() //nolint:errcheck
+		Expect(notify.SetReadDeadline(time.Now().Add(250 * time.Millisecond))).To(Succeed())
+
+		cmd := s.BPMCmd("run", errandJob)
+		cmd.Env = append(cmd.Env, "NOTIFY_SOCKET="+notifyPath)
+		session, err := gexec.Start(cmd, GinkgoWriter, GinkgoWriter)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(session).Should(gexec.Exit(0))
+
+		buffer := make([]byte, 128)
+		_, _, err = notify.ReadFromUnix(buffer)
+		if err != nil {
+			netErr, ok := err.(net.Error)
+			Expect(ok).To(BeTrue())
+			Expect(netErr.Timeout()).To(BeTrue())
+			return
+		}
+		Fail("received an unexpected systemd notification")
 	})
 
 })

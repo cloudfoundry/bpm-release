@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	yaml "gopkg.in/yaml.v3"
 
@@ -46,6 +47,26 @@ type ProcessConfig struct {
 	WorkDir           string            `yaml:"workdir"`
 	Unsafe            *Unsafe           `yaml:"unsafe"`
 	ShutdownSignal    string            `yaml:"shutdown_signal"`
+	ReadyCheck        string            `yaml:"ready_check"`
+	ReadyTimeout      string            `yaml:"ready_timeout"`
+}
+
+// DefaultReadyTimeout is used when a process sets no ready_timeout. BPM does
+// not enforce it; systemd units use it as TimeoutStartSec.
+const DefaultReadyTimeout = 5 * time.Minute
+
+func (c *ProcessConfig) ParseReadyTimeout() (time.Duration, error) {
+	if c.ReadyTimeout == "" {
+		return DefaultReadyTimeout, nil
+	}
+	d, err := time.ParseDuration(c.ReadyTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("invalid ready_timeout %q: %w", c.ReadyTimeout, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid ready_timeout %q: must be positive", c.ReadyTimeout)
+	}
+	return d, nil
 }
 
 type Limits struct {
@@ -134,6 +155,10 @@ func (c *ProcessConfig) Validate(boshEnv *bosh.Env, defaultVolumes []string) err
 		return fmt.Errorf(
 			"shutdown signal should either be 'TERM' or 'INT' (or left unspecified), but got '%s'",
 			c.ShutdownSignal)
+	}
+
+	if _, err := c.ParseReadyTimeout(); err != nil {
+		return err
 	}
 
 	return nil

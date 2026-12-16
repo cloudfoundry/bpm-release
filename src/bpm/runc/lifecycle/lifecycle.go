@@ -71,6 +71,7 @@ type RuncClient interface {
 	CreateBundle(bundlePath string, jobSpec specs.Spec, user specs.User) error
 	RunContainer(pidFilePath, bundlePath, containerID string, detach bool, stdout, stderr io.Writer) (int, error)
 	Exec(containerID, command string, stdin io.Reader, stdout, stderr io.Writer) error
+	ExecCommand(containerID string, process specs.Process, command []string, stdout, stderr io.Writer) error
 	ContainerState(containerID string) (*specs.State, error)
 	ListContainers() ([]client.ContainerState, error)
 	SignalContainer(containerID string, signal client.Signal) error
@@ -213,6 +214,20 @@ func (j *RuncLifecycle) OpenShell(cfg *config.BPMConfig, stdin io.Reader, stdout
 	return j.runcClient.Exec(cfg.ContainerID(), "/bin/bash", stdin, stdout, stderr)
 }
 
+// RunCheck runs a ready_check command inside the process's container and
+// returns nil only if it exits 0.
+func (j *RuncLifecycle) RunCheck(logger lager.Logger, cfg *config.BPMConfig, procCfg *config.ProcessConfig, command string, stdout, stderr io.Writer) error {
+	user, err := j.userFinder.Lookup(usertools.VcapUser)
+	if err != nil {
+		return err
+	}
+	spec, err := j.runcAdapter.BuildSpec(logger, cfg, procCfg, user)
+	if err != nil {
+		return err
+	}
+	return j.runcClient.ExecCommand(cfg.ContainerID(), *spec.Process, []string{command}, stdout, stderr)
+}
+
 func (j *RuncLifecycle) ListProcesses() ([]*models.Process, error) {
 	containers, err := j.runcClient.ListContainers()
 	if err != nil {
@@ -241,7 +256,8 @@ func (j *RuncLifecycle) StopProcess(logger lager.Logger, cfg *config.BPMConfig, 
 	if err != nil {
 		logger.Error("failed-to-fetch-state", err)
 	} else {
-		if state.Status == ContainerStateStopped {
+		// A foreground container (`bpm run`) is deleted by runc when it exits, so no state means stopped.
+		if state == nil || state.Status == ContainerStateStopped {
 			return nil
 		}
 	}
@@ -257,7 +273,7 @@ func (j *RuncLifecycle) StopProcess(logger lager.Logger, cfg *config.BPMConfig, 
 			if err != nil {
 				logger.Error("failed-to-fetch-state", err)
 			} else {
-				if state.Status == ContainerStateStopped {
+				if state == nil || state.Status == ContainerStateStopped {
 					return nil
 				}
 			}

@@ -63,14 +63,16 @@ type RuncClient struct {
 	runcPath string
 	runcRoot string
 
-	inSystemd bool
+	inSystemd         bool
+	stripNotifySocket bool
 }
 
-func NewRuncClient(runcPath, runcRoot string, inSystemd bool) *RuncClient {
+func NewRuncClient(runcPath, runcRoot string, inSystemd, stripNotifySocket bool) *RuncClient {
 	return &RuncClient{
-		runcPath:  runcPath,
-		runcRoot:  runcRoot,
-		inSystemd: inSystemd,
+		runcPath:          runcPath,
+		runcRoot:          runcRoot,
+		inSystemd:         inSystemd,
+		stripNotifySocket: stripNotifySocket,
 	}
 }
 
@@ -141,6 +143,34 @@ func (c *RuncClient) Exec(containerID, command string, stdin io.Reader, stdout, 
 	)
 
 	runcCmd.Stdin = stdin
+	runcCmd.Stdout = stdout
+	runcCmd.Stderr = stderr
+
+	return runcCmd.Run()
+}
+
+// ExecCommand runs command (an executable path plus args) inside the container
+// without a tty or shell and returns its exit status as an *exec.ExitError.
+func (c *RuncClient) ExecCommand(containerID string, process specs.Process, command []string, stdout, stderr io.Writer) error {
+	process.Args = command
+	process.Terminal = false
+	data, err := json.Marshal(process)
+	if err != nil {
+		return err
+	}
+	processFile, err := os.CreateTemp("", "bpm-runc-exec-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(processFile.Name()) //nolint:errcheck
+	if _, err := processFile.Write(data); err != nil {
+		processFile.Close() //nolint:errcheck
+		return err
+	}
+	if err := processFile.Close(); err != nil {
+		return err
+	}
+	runcCmd := c.buildCmd("exec", "--process", processFile.Name(), containerID)
 	runcCmd.Stdout = stdout
 	runcCmd.Stderr = stderr
 
@@ -239,5 +269,14 @@ func (c *RuncClient) buildCmd(command string, extra ...string) *exec.Cmd {
 	}
 	args = append(args, command)
 	args = append(args, extra...)
-	return exec.Command(c.runcPath, args...)
+	cmd := exec.Command(c.runcPath, args...)
+	// runc implements its own NOTIFY_SOCKET proxying; readiness is bpm's job.
+	if c.stripNotifySocket {
+		for _, e := range os.Environ() {
+			if !strings.HasPrefix(e, "NOTIFY_SOCKET=") {
+				cmd.Env = append(cmd.Env, e)
+			}
+		}
+	}
+	return cmd
 }

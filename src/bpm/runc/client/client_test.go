@@ -16,6 +16,7 @@
 package client_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ var _ = Describe("RuncClient", func() {
 		runcClient = client.NewRuncClient(
 			"/var/vcap/packages/runc/bin/runc",
 			"/var/vcap/data/bpm/runc",
+			false,
 			false,
 		)
 	})
@@ -180,7 +182,7 @@ var _ = Describe("RuncClient", func() {
 
 			fakeRuncPath = filepath.Join(tempDir, "fakeRunc")
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false, false)
 		})
 
 		AfterEach(func() {
@@ -237,7 +239,7 @@ fi
 			err = os.WriteFile(fakeRuncPath, contents, 0700)
 			Expect(err).NotTo(HaveOccurred())
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", true)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", true, false)
 		})
 
 		AfterEach(func() {
@@ -264,7 +266,7 @@ fi
 
 			fakeRuncPath = filepath.Join(tempDir, "fakeRunc")
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false, false)
 		})
 
 		AfterEach(func() {
@@ -328,6 +330,27 @@ exit 1
 
 				Expect(state).To(BeNil())
 			})
+		})
+	})
+
+	Describe("ExecCommand", func() {
+		It("runs without a tty or shell using the process context", func() {
+			tempDir, err := os.MkdirTemp("", "runc-exec")
+			Expect(err).NotTo(HaveOccurred())
+			defer os.RemoveAll(tempDir) //nolint:errcheck
+
+			fakeRuncPath := filepath.Join(tempDir, "fake-runc")
+			Expect(os.WriteFile(fakeRuncPath, []byte("#!/bin/sh\n[ \"$1\" = --root ] && [ \"$3\" = exec ] && [ \"$4\" = --process ] && [ \"$6\" = job.proc ] || exit 4\ncat \"$5\"\n"), 0700)).To(Succeed())
+			runcClient = client.NewRuncClient(fakeRuncPath, "/runc-root", false, false)
+
+			process := specs.Process{
+				User: specs.User{UID: 1000, GID: 1000},
+				Env:  []string{"KEY=value"},
+				Cwd:  "/var/vcap/jobs/example",
+			}
+			var output bytes.Buffer
+			Expect(runcClient.ExecCommand("job.proc", process, []string{"/bin/ready-check"}, &output, &output)).To(Succeed())
+			Expect(output.String()).To(MatchJSON(`{"user":{"uid":1000,"gid":1000},"args":["/bin/ready-check"],"env":["KEY=value"],"cwd":"/var/vcap/jobs/example"}`))
 		})
 	})
 })

@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sync"
 
 	"code.cloudfoundry.org/clock"
 	"code.cloudfoundry.org/lager/v3"
@@ -50,6 +51,8 @@ var (
 
 	locks         *hostlock.Handle
 	lifecycleLock hostlock.LockedLock
+	runLockHeld   bool
+	runLockMu     sync.Mutex
 )
 
 func init() {
@@ -187,6 +190,7 @@ func newRuncLifecycle() (*lifecycle.RuncLifecycle, error) {
 		config.RuncPath(boshEnv),
 		config.RuncRoot(boshEnv),
 		isRunningSystemd(),
+		systemdMode,
 	)
 	features, err := sysfeat.Fetch()
 	if err != nil {

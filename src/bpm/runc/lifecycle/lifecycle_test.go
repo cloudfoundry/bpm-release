@@ -464,6 +464,22 @@ var _ = Describe("RuncJobLifecycle", func() {
 			Expect(err).ToNot(HaveOccurred())
 		})
 
+		It("treats a container that runc already deleted (foreground run) as stopped", func() {
+			fakeRuncClient.
+				EXPECT().
+				ContainerState(expectedContainerID).
+				Return(nil, nil)
+
+			fakeRuncClient.
+				EXPECT().
+				SignalContainer(expectedContainerID, client.Term).
+				Times(1)
+
+			setupMockDefaults()
+			err := runcLifecycle.StopProcess(logger, bpmCfg, procCfg, exitTimeout)
+			Expect(err).ToNot(HaveOccurred())
+		})
+
 		Context("when the shutdown signal is SIGINT", func() {
 			BeforeEach(func() {
 				procCfg.ShutdownSignal = "INT"
