@@ -2,6 +2,15 @@
 This changelog has not been kept up to date past `v1.1.8`.
 For the most current changelog, please see the [release notes](https://github.com/cloudfoundry/bpm-release/releases) on github.
 
+## Unreleased
+
+* `bpm run` returns an error when the process is already running. Errands that
+  invoke `bpm run` must not start a process that is already active.
+* `bpm run --systemd` enables systemd readiness notifications and graceful
+  shutdown handling. Processes may configure `ready_check` and `ready_timeout`
+  in `bpm.yml`; `ready_timeout` defaults to five minutes.
+
+
 # v1.1.8
 
 * move runc state onto tmpfs
