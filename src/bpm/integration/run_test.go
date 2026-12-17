@@ -226,7 +226,7 @@ var _ = Describe("BPM run command", func() {
 			Expect(os.WriteFile(checkPath, []byte(check), 0755)).To(Succeed())
 			configPath := s.Path("jobs", errandJob, "config", "bpm.yml")
 			Expect(os.MkdirAll(filepath.Dir(configPath), 0755)).To(Succeed())
-			Expect(os.WriteFile(configPath, []byte(fmt.Sprintf("processes:\n- name: errand\n  executable: /bin/sleep\n  args: [60]\n  workdir: %q\n  env: {READY_CHECK_SENTINEL: passed}\n  ready_check: %q\n", containerWorkDir, containerCheckPath)), 0600)).To(Succeed())
+			Expect(os.WriteFile(configPath, []byte(fmt.Sprintf("processes:\n- name: errand\n  executable: /bin/sleep\n  args: [60]\n  workdir: %q\n  env: {READY_CHECK_SENTINEL: passed}\n  ready_check: {executable: %q}\n", containerWorkDir, containerCheckPath)), 0600)).To(Succeed())
 
 			cmd := s.BPMCmd("run", "--systemd", errandJob, "-p", "errand")
 			cmd.Env = append(cmd.Env, "NOTIFY_SOCKET="+notifyPath)

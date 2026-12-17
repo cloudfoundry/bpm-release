@@ -311,11 +311,11 @@ func notifyWhenReady(runcLifecycle *lifecycle.RuncLifecycle, procCfg *config.Pro
 	}
 	l.Info("container-running")
 
-	if len(procCfg.ReadyCheck) > 0 {
+	if procCfg.ReadyCheck != nil {
 		sendNotify(l, "STATUS=container running; waiting for ready_check")
 		for attempt := 1; ; attempt++ {
 			var out bytes.Buffer
-			err := runcLifecycle.RunCheck(l, bpmCfg, procCfg, procCfg.ReadyCheck, &out, &out)
+			err := runcLifecycle.RunCheck(l, bpmCfg, procCfg, procCfg.ReadyCheck.Command(), &out, &out)
 			if err == nil {
 				l.Info("ready-check-passed", lager.Data{"attempt": attempt})
 				break

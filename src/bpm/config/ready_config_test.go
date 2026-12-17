@@ -30,8 +30,9 @@ var _ = Describe("ready_check and ready_timeout", func() {
 	}
 
 	It("parses ready_check and ready_timeout", func() {
-		cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: /bin/wait\n  ready_timeout: 90s\n")
-		Expect(cfg.Processes[0].ReadyCheck).To(Equal(config.ReadyCheck{"/bin/wait"}))
+		cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: {executable: /bin/wait}\n  ready_timeout: 90s\n")
+		Expect(cfg.Processes[0].ReadyCheck).To(Equal(&config.ReadyCheck{Executable: "/bin/wait"}))
+		Expect(cfg.Processes[0].ReadyCheck.Command()).To(Equal([]string{"/bin/wait"}))
 		d, err := cfg.Processes[0].ParseReadyTimeout()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d).To(Equal(90 * time.Second))
@@ -39,20 +40,20 @@ var _ = Describe("ready_check and ready_timeout", func() {
 
 	It("defaults ready_timeout to 5m and ready_check to empty", func() {
 		cfg := parse("processes:\n- name: a\n  executable: /bin/a\n")
-		Expect(cfg.Processes[0].ReadyCheck).To(BeEmpty())
+		Expect(cfg.Processes[0].ReadyCheck).To(BeNil())
 		d, err := cfg.Processes[0].ParseReadyTimeout()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(d).To(Equal(5 * time.Minute))
 	})
 
 	It("parses ready_check as an executable with arguments", func() {
-		cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: [/bin/check, --port, \"8080\"]\n")
-		Expect(cfg.Processes[0].ReadyCheck).To(Equal(config.ReadyCheck{"/bin/check", "--port", "8080"}))
+		cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: {executable: /bin/check, args: [--port, \"8080\"]}\n")
+		Expect(cfg.Processes[0].ReadyCheck.Command()).To(Equal([]string{"/bin/check", "--port", "8080"}))
 		Expect(cfg.Processes[0].Validate(bosh.NewEnv(""), nil)).To(Succeed())
 	})
 
-	It("rejects an empty ready_check list or empty executable", func() {
-		for _, v := range []string{"[]", `[""]`} {
+	It("rejects a ready_check without an executable", func() {
+		for _, v := range []string{"{}", `{executable: ""}`, "{args: [x]}"} {
 			cfg := parse("processes:\n- name: a\n  executable: /bin/a\n  ready_check: " + v + "\n")
 			Expect(cfg.Processes[0].Validate(bosh.NewEnv(""), nil)).To(HaveOccurred(), v)
 		}
@@ -69,11 +70,13 @@ var _ = Describe("ready_check and ready_timeout", func() {
 		Expect(cfg.Validate(bosh.NewEnv(""), nil)).To(Succeed())
 	})
 
-	It("rejects a mapping ready_check", func() {
-		p := filepath.Join(GinkgoT().TempDir(), "bpm.yml")
-		Expect(os.WriteFile(p, []byte("processes:\n- name: a\n  executable: /bin/a\n  ready_check: {cmd: x}\n"), 0600)).To(Succeed())
-		_, err := config.ParseJobConfig(p)
-		Expect(err).To(HaveOccurred())
+	It("rejects a bare-path or list ready_check", func() {
+		for _, v := range []string{"/bin/wait", "[/bin/wait]"} {
+			p := filepath.Join(GinkgoT().TempDir(), "bpm.yml")
+			Expect(os.WriteFile(p, []byte("processes:\n- name: a\n  executable: /bin/a\n  ready_check: "+v+"\n"), 0600)).To(Succeed())
+			_, err := config.ParseJobConfig(p)
+			Expect(err).To(MatchError(ContainSubstring("ready_check must be a mapping")), v)
+		}
 	})
 
 	It("rejects an unparseable or non-positive ready_timeout", func() {

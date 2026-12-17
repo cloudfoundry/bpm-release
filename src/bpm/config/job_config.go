@@ -47,34 +47,29 @@ type ProcessConfig struct {
 	WorkDir           string            `yaml:"workdir"`
 	Unsafe            *Unsafe           `yaml:"unsafe"`
 	ShutdownSignal    string            `yaml:"shutdown_signal"`
-	ReadyCheck        ReadyCheck        `yaml:"ready_check,omitempty"`
+	ReadyCheck        *ReadyCheck       `yaml:"ready_check,omitempty"`
 	ReadyTimeout      string            `yaml:"ready_timeout,omitempty"`
 }
 
 // ReadyCheck is the command BPM runs inside the container to decide that a
-// process is ready. In bpm.yml it is either a single executable path or a
-// list of an executable followed by its arguments. No shell is involved.
-type ReadyCheck []string
+// process is ready. Like a process, it has an executable and optional args,
+// and runs directly, without a shell.
+type ReadyCheck struct {
+	Executable string   `yaml:"executable"`
+	Args       []string `yaml:"args,omitempty"`
+}
 
 func (r *ReadyCheck) UnmarshalYAML(value *yaml.Node) error {
-	switch value.Kind {
-	case yaml.ScalarNode:
-		var path string
-		if err := value.Decode(&path); err != nil {
-			return err
-		}
-		*r = ReadyCheck{path}
-		return nil
-	case yaml.SequenceNode:
-		var argv []string
-		if err := value.Decode(&argv); err != nil {
-			return err
-		}
-		*r = ReadyCheck(argv)
-		return nil
-	default:
-		return fmt.Errorf("ready_check must be an executable path or a list of an executable and its arguments")
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("ready_check must be a mapping with an executable and optional args")
 	}
+	type plain ReadyCheck
+	return value.Decode((*plain)(r))
+}
+
+// Command returns the executable followed by its arguments.
+func (r *ReadyCheck) Command() []string {
+	return append([]string{r.Executable}, r.Args...)
 }
 
 // DefaultReadyTimeout is used when a process sets no ready_timeout. BPM does
@@ -187,8 +182,8 @@ func (c *ProcessConfig) Validate(boshEnv *bosh.Env, defaultVolumes []string) err
 		return err
 	}
 
-	if c.ReadyCheck != nil && (len(c.ReadyCheck) == 0 || c.ReadyCheck[0] == "") {
-		return errors.New("ready_check must name an executable")
+	if c.ReadyCheck != nil && c.ReadyCheck.Executable == "" {
+		return errors.New("ready_check must have an executable")
 	}
 
 	return nil

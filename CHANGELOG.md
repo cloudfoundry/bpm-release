@@ -8,8 +8,8 @@ For the most current changelog, please see the [release notes](https://github.co
   invoke `bpm run` must not start a process that is already active.
 * `bpm run --systemd` enables systemd readiness notifications and graceful
   shutdown handling. Processes may configure `ready_check` and `ready_timeout`
-  in `bpm.yml`; `ready_check` is an executable path or a list of an executable
-  and its arguments, and `ready_timeout` defaults to five minutes.
+  in `bpm.yml`; `ready_check` has an `executable` and optional `args`, like a
+  process, and `ready_timeout` defaults to five minutes.
 * The `bpm` job's `bin/bpm` wrapper now `exec`s bpm, so under systemd bpm is
   the unit's main process (required for `Type=notify` with `NotifyAccess=main`
   and for `KillMode=mixed` to signal bpm).
