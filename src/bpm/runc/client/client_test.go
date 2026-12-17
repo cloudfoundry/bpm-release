@@ -43,7 +43,6 @@ var _ = Describe("RuncClient", func() {
 			"/var/vcap/packages/runc/bin/runc",
 			"/var/vcap/data/bpm/runc",
 			false,
-			false,
 		)
 	})
 
@@ -182,7 +181,7 @@ var _ = Describe("RuncClient", func() {
 
 			fakeRuncPath = filepath.Join(tempDir, "fakeRunc")
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false, false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false)
 		})
 
 		AfterEach(func() {
@@ -239,7 +238,7 @@ fi
 			err = os.WriteFile(fakeRuncPath, contents, 0700)
 			Expect(err).NotTo(HaveOccurred())
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", true, false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", true)
 		})
 
 		AfterEach(func() {
@@ -266,7 +265,7 @@ fi
 
 			fakeRuncPath = filepath.Join(tempDir, "fakeRunc")
 
-			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false, false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/path/to/things", false)
 		})
 
 		AfterEach(func() {
@@ -333,6 +332,25 @@ exit 1
 		})
 	})
 
+	Describe("the runc environment", func() {
+		It("never passes NOTIFY_SOCKET to runc", func() {
+			// With NOTIFY_SOCKET set, `runc run` proxies sd_notify and waits for the
+			// container to send READY=1; if the workload exits first runc never
+			// reaps it and `bpm run` hangs. Readiness is reported by bpm itself.
+			tempDir := GinkgoT().TempDir()
+			fakeRuncPath := filepath.Join(tempDir, "fake-runc")
+			Expect(os.WriteFile(fakeRuncPath, []byte("#!/bin/sh\nenv\n"), 0700)).To(Succeed())
+			GinkgoT().Setenv("NOTIFY_SOCKET", "/run/systemd/notify")
+			GinkgoT().Setenv("BPM_TEST_SENTINEL", "kept")
+			runcClient = client.NewRuncClient(fakeRuncPath, "/runc-root", false)
+
+			var output bytes.Buffer
+			Expect(runcClient.ExecCommand("job.proc", specs.Process{}, []string{"/bin/true"}, &output, &output)).To(Succeed())
+			Expect(output.String()).To(ContainSubstring("BPM_TEST_SENTINEL=kept"))
+			Expect(output.String()).NotTo(ContainSubstring("NOTIFY_SOCKET"))
+		})
+	})
+
 	Describe("ExecCommand", func() {
 		It("runs without a tty or shell using the process context", func() {
 			tempDir, err := os.MkdirTemp("", "runc-exec")
@@ -341,7 +359,7 @@ exit 1
 
 			fakeRuncPath := filepath.Join(tempDir, "fake-runc")
 			Expect(os.WriteFile(fakeRuncPath, []byte("#!/bin/sh\n[ \"$1\" = --root ] && [ \"$3\" = exec ] && [ \"$4\" = --process ] && [ \"$6\" = job.proc ] || exit 4\ncat \"$5\"\n"), 0700)).To(Succeed())
-			runcClient = client.NewRuncClient(fakeRuncPath, "/runc-root", false, false)
+			runcClient = client.NewRuncClient(fakeRuncPath, "/runc-root", false)
 
 			process := specs.Process{
 				User: specs.User{UID: 1000, GID: 1000},

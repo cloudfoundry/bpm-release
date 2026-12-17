@@ -190,7 +190,6 @@ func newRuncLifecycle() (*lifecycle.RuncLifecycle, error) {
 		config.RuncPath(boshEnv),
 		config.RuncRoot(boshEnv),
 		isRunningSystemd(),
-		systemdMode,
 	)
 	features, err := sysfeat.Fetch()
 	if err != nil {

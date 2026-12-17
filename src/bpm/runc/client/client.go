@@ -63,16 +63,14 @@ type RuncClient struct {
 	runcPath string
 	runcRoot string
 
-	inSystemd         bool
-	stripNotifySocket bool
+	inSystemd bool
 }
 
-func NewRuncClient(runcPath, runcRoot string, inSystemd, stripNotifySocket bool) *RuncClient {
+func NewRuncClient(runcPath, runcRoot string, inSystemd bool) *RuncClient {
 	return &RuncClient{
-		runcPath:          runcPath,
-		runcRoot:          runcRoot,
-		inSystemd:         inSystemd,
-		stripNotifySocket: stripNotifySocket,
+		runcPath:  runcPath,
+		runcRoot:  runcRoot,
+		inSystemd: inSystemd,
 	}
 }
 
@@ -270,12 +268,13 @@ func (c *RuncClient) buildCmd(command string, extra ...string) *exec.Cmd {
 	args = append(args, command)
 	args = append(args, extra...)
 	cmd := exec.Command(c.runcPath, args...)
-	// runc implements its own NOTIFY_SOCKET proxying; readiness is bpm's job.
-	if c.stripNotifySocket {
-		for _, e := range os.Environ() {
-			if !strings.HasPrefix(e, "NOTIFY_SOCKET=") {
-				cmd.Env = append(cmd.Env, e)
-			}
+	// runc implements its own NOTIFY_SOCKET proxying: `runc run` waits for the
+	// container to send READY=1 and, if the workload exits first, never reaps
+	// it, so bpm would hang. Readiness is bpm's job (`bpm run --systemd`), so
+	// runc never sees the socket, with or without --systemd.
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "NOTIFY_SOCKET=") {
+			cmd.Env = append(cmd.Env, e)
 		}
 	}
 	return cmd
