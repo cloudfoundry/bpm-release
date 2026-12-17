@@ -32,7 +32,7 @@ type Artifact struct {
 	LinkTarget string
 	JobDir     string
 	// DataDir is the ephemeral disk the agent mounts after boot. A JobDir
-	// link into it is only judged once it is mounted.
+	// link into it is only judged once the data dir is ready.
 	DataDir string
 }
 
@@ -49,8 +49,8 @@ var DefaultArtifacts = []Artifact{
 type Reconciler struct {
 	Artifacts []Artifact
 	Logger    *log.Logger
-	// Mounted reports whether a directory is a mount point; nil uses isMountPoint.
-	Mounted func(string) bool
+	// DataDirReady reports whether a data dir can be judged; nil uses dataDirReady.
+	DataDirReady func(string) bool
 }
 
 func NewReconciler(artifacts []Artifact, logger *log.Logger) *Reconciler {
@@ -84,7 +84,7 @@ func (r *Reconciler) Reconcile(a Artifact) (bool, error) {
 	// stemcell's until the next deploy.
 	if r.awaitingDataDir(a) {
 		if r.Logger != nil {
-			r.Logger.Printf("artifact %s: %s links into %s, which is not mounted yet; leaving it", a.Name, a.JobDir, a.DataDir)
+			r.Logger.Printf("artifact %s: %s links into %s, which is not set up yet; leaving it", a.Name, a.JobDir, a.DataDir)
 		}
 		return false, nil
 	}
@@ -152,11 +152,30 @@ func (r *Reconciler) awaitingDataDir(a Artifact) bool {
 	if err != nil || !strings.HasPrefix(filepath.Clean(target), filepath.Clean(a.DataDir)+string(filepath.Separator)) {
 		return false
 	}
-	mounted := r.Mounted
-	if mounted == nil {
-		mounted = isMountPoint
+	ready := r.DataDirReady
+	if ready == nil {
+		ready = dataDirReady
 	}
-	return !mounted(a.DataDir)
+	return !ready(a.DataDir)
+}
+
+// dataDirReady reports whether the agent has set up dir: it is a mount point,
+// or it already has entries. Before the agent mounts the ephemeral disk the
+// stemcell's mount point is empty. The second check covers VMs whose data dir
+// stays on the root filesystem (no ephemeral disk mounted), where dir is never
+// a mount point.
+func dataDirReady(dir string) bool {
+	return isMountPoint(dir) || hasEntries(dir)
+}
+
+func hasEntries(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()               //nolint:errcheck
+	names, _ := f.Readdirnames(1) //nolint:errcheck
+	return len(names) > 0
 }
 
 // isMountPoint reports whether dir is on a different device than its parent.

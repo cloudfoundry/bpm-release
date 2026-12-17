@@ -48,8 +48,8 @@ func setupTestRoot(t *testing.T) (string, *Reconciler) {
 	}
 
 	r := &Reconciler{
-		Artifacts: artifacts,
-		Mounted:   func(string) bool { return true },
+		Artifacts:    artifacts,
+		DataDirReady: func(string) bool { return true },
 	}
 
 	return root, r
@@ -327,7 +327,7 @@ func TestSymlinkIfAbsent_ExistingPathUntouched(t *testing.T) {
 
 func TestReconcileAll_DataDirNotMountedYet(t *testing.T) {
 	root, r := setupTestRoot(t)
-	r.Mounted = func(string) bool { return false }
+	r.DataDirReady = func(string) bool { return false }
 
 	// At boot /var/vcap/jobs/bpm links into the ephemeral disk, which the
 	// agent has not mounted yet.
@@ -352,12 +352,58 @@ func TestReconcileAll_DataDirNotMountedYet(t *testing.T) {
 	}
 
 	// Once mounted, a link that still does not resolve is a removed job.
-	r.Mounted = func(string) bool { return true }
+	r.DataDirReady = func(string) bool { return true }
 	restored, err = r.ReconcileAll()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(restored) != 1 {
 		t.Fatalf("expected the fallback once the data dir is mounted, got %v", restored)
+	}
+}
+
+func TestReconcileAll_UnmountedPopulatedDataDirIsReady(t *testing.T) {
+	root, r := setupTestRoot(t)
+	r.DataDirReady = nil
+
+	// The data dir stays on the root filesystem (never a mount point) but
+	// the agent has populated it, so a dangling job link is a removed job.
+	dataDir := filepath.Join(root, "var", "vcap", "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "sys"), 0o755); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	jobsBpmDir := filepath.Join(root, "var", "vcap", "jobs", "bpm")
+	if err := os.MkdirAll(filepath.Dir(jobsBpmDir), 0o755); err != nil {
+		t.Fatalf("mkdir jobs dir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(dataDir, "jobs", "bpm", "removed-digest"), jobsBpmDir); err != nil {
+		t.Fatalf("symlinking jobs/bpm: %v", err)
+	}
+
+	restored, err := r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(restored) != 1 {
+		t.Fatalf("expected the fallback for a populated data dir, got %v", restored)
+	}
+}
+
+func TestDataDirReady(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if dataDirReady(dir) {
+		t.Fatalf("expected a missing data dir not to be ready")
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if dataDirReady(dir) {
+		t.Fatalf("expected an empty, unmounted data dir not to be ready")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "entry"), nil, 0o644); err != nil {
+		t.Fatalf("writing entry: %v", err)
+	}
+	if !dataDirReady(dir) {
+		t.Fatalf("expected a populated data dir to be ready")
 	}
 }
