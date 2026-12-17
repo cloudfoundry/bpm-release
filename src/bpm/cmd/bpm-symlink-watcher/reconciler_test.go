@@ -43,11 +43,13 @@ func setupTestRoot(t *testing.T) (string, *Reconciler) {
 			LinkPath:   filepath.Join(root, "var", "vcap", "jobs", "bpm", "bin", "bpm"),
 			LinkTarget: usrBinBpm,
 			JobDir:     filepath.Join(root, "var", "vcap", "jobs", "bpm"),
+			DataDir:    filepath.Join(root, "var", "vcap", "data"),
 		},
 	}
 
 	r := &Reconciler{
-		Artifacts: artifacts,
+		Artifacts:    artifacts,
+		DataDirReady: func(string) bool { return true },
 	}
 
 	return root, r
@@ -320,5 +322,88 @@ func TestSymlinkIfAbsent_ExistingPathUntouched(t *testing.T) {
 	contents, err := os.ReadFile(r.Artifacts[0].LinkPath)
 	if err != nil || string(contents) != "deployed-bpm" {
 		t.Fatalf("expected deployed bpm to be untouched, got %q (err: %v)", contents, err)
+	}
+}
+
+func TestReconcileAll_DataDirNotMountedYet(t *testing.T) {
+	root, r := setupTestRoot(t)
+	r.DataDirReady = func(string) bool { return false }
+
+	// At boot /var/vcap/jobs/bpm links into the ephemeral disk, which the
+	// agent has not mounted yet.
+	deployed := filepath.Join(root, "var", "vcap", "data", "jobs", "bpm", "deployed-digest")
+	jobsBpmDir := filepath.Join(root, "var", "vcap", "jobs", "bpm")
+	if err := os.MkdirAll(filepath.Dir(jobsBpmDir), 0o755); err != nil {
+		t.Fatalf("mkdir jobs dir: %v", err)
+	}
+	if err := os.Symlink(deployed, jobsBpmDir); err != nil {
+		t.Fatalf("symlinking jobs/bpm: %v", err)
+	}
+
+	restored, err := r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(restored) != 0 {
+		t.Fatalf("expected nothing restored before the data dir is mounted, got %v", restored)
+	}
+	if target, err := os.Readlink(jobsBpmDir); err != nil || target != deployed {
+		t.Fatalf("expected %s to still link to %s, got %q (err: %v)", jobsBpmDir, deployed, target, err)
+	}
+
+	// Once mounted, a link that still does not resolve is a removed job.
+	r.DataDirReady = func(string) bool { return true }
+	restored, err = r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(restored) != 1 {
+		t.Fatalf("expected the fallback once the data dir is mounted, got %v", restored)
+	}
+}
+
+func TestReconcileAll_UnmountedPopulatedDataDirIsReady(t *testing.T) {
+	root, r := setupTestRoot(t)
+	r.DataDirReady = nil
+
+	// The data dir stays on the root filesystem (never a mount point) but
+	// the agent has populated it, so a dangling job link is a removed job.
+	dataDir := filepath.Join(root, "var", "vcap", "data")
+	if err := os.MkdirAll(filepath.Join(dataDir, "sys"), 0o755); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	jobsBpmDir := filepath.Join(root, "var", "vcap", "jobs", "bpm")
+	if err := os.MkdirAll(filepath.Dir(jobsBpmDir), 0o755); err != nil {
+		t.Fatalf("mkdir jobs dir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(dataDir, "jobs", "bpm", "removed-digest"), jobsBpmDir); err != nil {
+		t.Fatalf("symlinking jobs/bpm: %v", err)
+	}
+
+	restored, err := r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(restored) != 1 {
+		t.Fatalf("expected the fallback for a populated data dir, got %v", restored)
+	}
+}
+
+func TestDataDirReady(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if dataDirReady(dir) {
+		t.Fatalf("expected a missing data dir not to be ready")
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if dataDirReady(dir) {
+		t.Fatalf("expected an empty, unmounted data dir not to be ready")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "entry"), nil, 0o644); err != nil {
+		t.Fatalf("writing entry: %v", err)
+	}
+	if !dataDirReady(dir) {
+		t.Fatalf("expected a populated data dir to be ready")
 	}
 }
