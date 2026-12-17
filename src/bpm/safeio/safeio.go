@@ -60,17 +60,16 @@ func OpenAppendChown(path string, uid, gid int, perm os.FileMode) (*os.File, err
 	return f, nil
 }
 
-// trustedSymlinkComponent reports whether a symlink found at an intermediate
-// path component may safely be followed. parent is an open descriptor for the
-// directory containing the symlink, and linkStat is the lstat of the link.
+// trustedSymlinkComponent reports whether a symlink may safely be followed.
+// parent is an open descriptor for the directory containing the symlink.
 //
 // The threat model is a compromised container process running as an
 // unprivileged user (vcap) that can create and replace entries in directories
-// that user owns. Such a process can neither create a root-owned symlink nor
-// replace one that sits in a directory only root can write to. A symlink is
-// eligible for traversal when the link itself is root-owned and its parent
-// directory is root-owned and not group- or other-writable. The target path
-// must independently pass the same checks.
+// that user owns. A symlink's target cannot be changed in place; replacing it
+// needs write permission on its parent. A symlink is therefore eligible for
+// traversal when its parent directory is root-owned and not group- or
+// other-writable, whoever owns the link. The target path must independently
+// pass the same checks.
 //
 // This is a structural property rather than a hardcoded path allowlist on
 // purpose. BOSH roots are configurable (see bosh.Path, which exists so several
@@ -78,11 +77,7 @@ func OpenAppendChown(path string, uid, gid int, perm os.FileMode) (*os.File, err
 // symlink varies by stemcell and release — syslog-release documents sys/log as
 // a symlink into /var/vcap/data. Keying off ownership covers every such layout,
 // and unlike an absolute literal it stays exercisable under a test root.
-func trustedSymlinkComponent(parent int, linkStat *unix.Stat_t) bool {
-	if linkStat.Uid != 0 {
-		return false
-	}
-
+func trustedSymlinkComponent(parent int) bool {
 	var parentStat unix.Stat_t
 	if err := unix.Fstat(parent, &parentStat); err != nil {
 		return false
@@ -128,7 +123,7 @@ func openDirComponent(parent int, component string, followTrusted bool, path, re
 
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFLNK:
-		if !followTrusted || !trustedSymlinkComponent(parent, &st) {
+		if !followTrusted || !trustedSymlinkComponent(parent) {
 			return -1, fmt.Errorf("refusing to %s at %s", refusal, path)
 		}
 		if *linksRemaining == 0 {
@@ -150,13 +145,24 @@ func openDirComponent(parent int, component string, followTrusted bool, path, re
 // openLinkTarget reads the pinned symlink and walks its target from the link's
 // parent or from / for an absolute target. The caller closes the result.
 func openLinkTarget(parent, link int, path, refusal string, linksRemaining *int) (int, error) {
+	dir, components, err := startLinkWalk(parent, link, path)
+	if err != nil {
+		return -1, err
+	}
+
+	return walkDirComponents(dir, components, path, refusal, linksRemaining)
+}
+
+// startLinkWalk reads the pinned symlink and opens the directory its target is
+// relative to. The caller closes the returned descriptor.
+func startLinkWalk(parent, link int, path string) (int, []string, error) {
 	var targetBuffer [unix.PathMax]byte
 	size, err := unix.Readlinkat(link, "", targetBuffer[:])
 	if err != nil {
-		return -1, fmt.Errorf("read symlink in %s: %w", path, err)
+		return -1, nil, fmt.Errorf("read symlink in %s: %w", path, err)
 	}
 	if size == len(targetBuffer) {
-		return -1, fmt.Errorf("read symlink in %s: %w", path, unix.ENAMETOOLONG)
+		return -1, nil, fmt.Errorf("read symlink in %s: %w", path, unix.ENAMETOOLONG)
 	}
 
 	target := string(targetBuffer[:size])
@@ -167,15 +173,25 @@ func openLinkTarget(parent, link int, path, refusal string, linksRemaining *int)
 
 	dir, err := unix.Openat(parent, start, dirOpenFlags, 0)
 	if err != nil {
-		return -1, fmt.Errorf("open symlink target in %s: %w", path, err)
+		return -1, nil, fmt.Errorf("open symlink target in %s: %w", path, err)
 	}
 
 	// Walk .. relative to the directory reached so far, after resolving any
 	// preceding symlink. Lexical cleaning would change that meaning.
+	var components []string
 	for component := range strings.SplitSeq(target, "/") {
-		if component == "" || component == "." {
-			continue
+		if component != "" && component != "." {
+			components = append(components, component)
 		}
+	}
+
+	return dir, components, nil
+}
+
+// walkDirComponents walks components from dir, which it takes ownership of.
+// The caller closes the result.
+func walkDirComponents(dir int, components []string, path, refusal string, linksRemaining *int) (int, error) {
+	for _, component := range components {
 		child, err := openDirComponent(dir, component, true, path, refusal, linksRemaining)
 		_ = unix.Close(dir) //nolint:errcheck
 		if err != nil {
@@ -195,28 +211,13 @@ func openLinkTarget(parent, link int, path, refusal string, linksRemaining *int)
 func openLeafParent(path, op string) (int, string, unix.Stat_t, error) {
 	var st unix.Stat_t
 
-	components, err := splitAbsPath(path, op)
+	refusal := op + " symlink"
+	linksRemaining := maxSymlinks
+	parent, leaf, err := walkToLeafParent(path, op, refusal, &linksRemaining)
 	if err != nil {
 		return -1, "", st, err
 	}
 
-	parent, err := unix.Open("/", dirOpenFlags, 0)
-	if err != nil {
-		return -1, "", st, fmt.Errorf("open /: %w", err)
-	}
-
-	refusal := op + " symlink"
-	linksRemaining := maxSymlinks
-	for _, component := range components[:len(components)-1] {
-		child, err := openDirComponent(parent, component, true, path, refusal, &linksRemaining)
-		_ = unix.Close(parent) //nolint:errcheck
-		if err != nil {
-			return -1, "", st, err
-		}
-		parent = child
-	}
-
-	leaf := components[len(components)-1]
 	if err := unix.Fstatat(parent, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		_ = unix.Close(parent) //nolint:errcheck
 		return -1, "", st, fmt.Errorf("stat %s: %w", path, err)
@@ -229,31 +230,130 @@ func openLeafParent(path, op string) (int, string, unix.Stat_t, error) {
 	return parent, leaf, st, nil
 }
 
-// OpenVolume pins an existing volume for mount setup. It follows only trusted
-// intermediate symlinks and refuses a symlink at the leaf. The caller closes it.
-func OpenVolume(path string) (*os.File, error) {
-	parent, leaf, _, err := openLeafParent(path, "share")
+// walkToLeafParent opens the parent directory of the leaf of path. The caller
+// closes the returned descriptor.
+func walkToLeafParent(path, op, refusal string, linksRemaining *int) (int, string, error) {
+	components, err := splitAbsPath(path, op)
+	if err != nil {
+		return -1, "", err
+	}
+
+	root, err := unix.Open("/", dirOpenFlags, 0)
+	if err != nil {
+		return -1, "", fmt.Errorf("open /: %w", err)
+	}
+
+	parent, err := walkDirComponents(root, components[:len(components)-1], path, refusal, linksRemaining)
+	if err != nil {
+		return -1, "", err
+	}
+
+	return parent, components[len(components)-1], nil
+}
+
+// LeafSymlinkError reports a symlink at the leaf of a volume path, or at the
+// leaf of a symlink target, that trustedSymlinkComponent does not allow.
+type LeafSymlinkError struct {
+	Refusal string
+	Path    string
+}
+
+func (e *LeafSymlinkError) Error() string {
+	return fmt.Sprintf("refusing to %s at %s", e.Refusal, e.Path)
+}
+
+// OpenVolume pins an existing volume. It follows a symlink at any component,
+// including the leaf, only when trustedSymlinkComponent allows it, and returns
+// an O_PATH descriptor for the resolved target. An untrusted leaf symlink
+// yields a *LeafSymlinkError. The caller closes the result.
+func OpenVolume(path, op string) (*os.File, error) {
+	refusal := op + " symlink"
+	linksRemaining := maxSymlinks
+	parent, leaf, err := walkToLeafParent(path, op, refusal, &linksRemaining)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = unix.Close(parent) }() //nolint:errcheck
 
-	fd, err := unix.Openat(parent, leaf, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := openTrustedLeaf(parent, leaf, path, refusal, &linksRemaining)
+	_ = unix.Close(parent) //nolint:errcheck
 	if err != nil {
-		return nil, fmt.Errorf("open volume %s: %w", path, err)
+		return nil, err
+	}
+
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// openTrustedLeaf opens name in parent with O_PATH and resolves it through
+// trusted symlinks only. The caller closes the result.
+func openTrustedLeaf(parent int, name, path, refusal string, linksRemaining *int) (int, error) {
+	fd, err := unix.Openat(parent, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, fmt.Errorf("open volume %s: %w", path, err)
 	}
 
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		_ = unix.Close(fd) //nolint:errcheck
-		return nil, fmt.Errorf("stat volume %s: %w", path, err)
+		return -1, fmt.Errorf("stat volume %s: %w", path, err)
 	}
-	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
-		_ = unix.Close(fd) //nolint:errcheck
-		return nil, fmt.Errorf("refusing to share symlink at %s", path)
+	if st.Mode&unix.S_IFMT != unix.S_IFLNK {
+		return fd, nil
+	}
+	defer func() { _ = unix.Close(fd) }() //nolint:errcheck
+
+	if !trustedSymlinkComponent(parent) {
+		return -1, &LeafSymlinkError{Refusal: refusal, Path: path}
+	}
+	if *linksRemaining == 0 {
+		return -1, fmt.Errorf("resolve %s: %w", path, unix.ELOOP)
+	}
+	*linksRemaining -= 1
+
+	dir, components, err := startLinkWalk(parent, fd, path)
+	if err != nil {
+		return -1, err
+	}
+	if len(components) == 0 {
+		defer func() { _ = unix.Close(dir) }() //nolint:errcheck
+		return unix.Openat(dir, ".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	}
 
-	return os.NewFile(uintptr(fd), path), nil
+	dir, err = walkDirComponents(dir, components[:len(components)-1], path, refusal, linksRemaining)
+	if err != nil {
+		return -1, err
+	}
+	defer func() { _ = unix.Close(dir) }() //nolint:errcheck
+
+	return openTrustedLeaf(dir, components[len(components)-1], path, refusal, linksRemaining)
+}
+
+// SecureVolume gives a pinned volume to uid and gid. A directory also gets
+// mode 0700. It acts on the descriptor, never on a path.
+func SecureVolume(volume *os.File, uid, gid int) error {
+	fd := int(volume.Fd())
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("stat volume %s: %w", volume.Name(), err)
+	}
+
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&07777 != 0700 {
+		dir, err := unix.Openat(fd, ".", dirOpenFlags, 0)
+		if err != nil {
+			return fmt.Errorf("open volume %s: %w", volume.Name(), err)
+		}
+		err = unix.Fchmod(dir, 0700)
+		_ = unix.Close(dir) //nolint:errcheck
+		if err != nil {
+			return fmt.Errorf("chmod volume %s: %w", volume.Name(), err)
+		}
+	}
+
+	if err := unix.Fchownat(fd, "", uid, gid, unix.AT_EMPTY_PATH); err != nil {
+		return fmt.Errorf("chown volume %s: %w", volume.Name(), err)
+	}
+
+	return nil
 }
 
 // MkdirAllChown creates a directory at a canonical absolute path. It creates

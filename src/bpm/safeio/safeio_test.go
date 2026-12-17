@@ -20,6 +20,7 @@ package safeio_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -447,15 +448,32 @@ var _ = Describe("MkdirAllChown", func() {
 			Expect(os.IsNotExist(statErr)).To(BeTrue())
 		})
 
-		It("refuses a symlink not owned by root", func() {
-			target := filepath.Join(tmpDir, "host-sensitive")
-			Expect(os.MkdirAll(target, 0700)).To(Succeed())
+		It("follows a non-root symlink in a root-owned, non-writable parent", func() {
+			target := filepath.Join(tmpDir, "target")
+			Expect(os.MkdirAll(target, 0755)).To(Succeed())
 
 			parent := filepath.Join(tmpDir, "parent")
 			Expect(os.MkdirAll(parent, 0755)).To(Succeed())
 			link := filepath.Join(parent, "sub")
 			Expect(os.Symlink(target, link)).To(Succeed())
 			Expect(os.Lchown(link, 1000, 1000)).To(Succeed())
+
+			Expect(safeio.MkdirAllChown(filepath.Join(link, "job"), uid, gid)).To(Succeed())
+
+			info, err := os.Lstat(filepath.Join(target, "job"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.IsDir()).To(BeTrue())
+		})
+
+		It("refuses a symlink in a parent not owned by root", func() {
+			target := filepath.Join(tmpDir, "host-sensitive")
+			Expect(os.MkdirAll(target, 0700)).To(Succeed())
+
+			parent := filepath.Join(tmpDir, "parent")
+			Expect(os.MkdirAll(parent, 0755)).To(Succeed())
+			Expect(os.Chown(parent, 1000, 1000)).To(Succeed())
+			link := filepath.Join(parent, "sub")
+			Expect(os.Symlink(target, link)).To(Succeed())
 
 			err := safeio.MkdirAllChown(filepath.Join(parent, "sub", "job"), uid, gid)
 			Expect(err).To(HaveOccurred())
@@ -668,5 +686,247 @@ var _ = Describe("Lchmod", func() {
 			err := safeio.Lchmod("/", 0700)
 			Expect(err).To(MatchError(ContainSubstring("refusing to chmod at /")))
 		})
+	})
+})
+
+var _ = Describe("OpenVolume", func() {
+	var tmpDir string
+
+	BeforeEach(func() {
+		var err error
+		tmpDir, err = os.MkdirTemp("", "safeio-volume")
+		Expect(err).NotTo(HaveOccurred())
+
+		tmpDir, err = filepath.EvalSymlinks(tmpDir)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	AfterEach(func() {
+		Expect(os.RemoveAll(tmpDir)).To(Succeed())
+	})
+
+	sameFile := func(f *os.File, path string) bool {
+		pinned, err := f.Stat()
+		Expect(err).NotTo(HaveOccurred())
+		want, err := os.Stat(path)
+		Expect(err).NotTo(HaveOccurred())
+		return os.SameFile(pinned, want)
+	}
+
+	It("pins an existing directory", func() {
+		dir := filepath.Join(tmpDir, "vol")
+		Expect(os.Mkdir(dir, 0755)).To(Succeed())
+
+		f, err := safeio.OpenVolume(dir, "share")
+		Expect(err).NotTo(HaveOccurred())
+		defer f.Close() //nolint:errcheck
+		Expect(sameFile(f, dir)).To(BeTrue())
+	})
+
+	It("reports a missing volume as not existing", func() {
+		_, err := safeio.OpenVolume(filepath.Join(tmpDir, "missing", "vol"), "share")
+		Expect(errors.Is(err, os.ErrNotExist)).To(BeTrue())
+	})
+
+	Context("when the leaf is a symlink", func() {
+		var jobsDir, target, link string
+
+		BeforeEach(func() {
+			if os.Getuid() != 0 {
+				Skip("must run as root to control the ownership the trust check keys off")
+			}
+
+			target = filepath.Join(tmpDir, "data", "jobs", "job", "sha")
+			Expect(os.MkdirAll(target, 0755)).To(Succeed())
+
+			jobsDir = filepath.Join(tmpDir, "jobs")
+			Expect(os.Mkdir(jobsDir, 0755)).To(Succeed())
+			link = filepath.Join(jobsDir, "job")
+			Expect(os.Symlink(target, link)).To(Succeed())
+		})
+
+		It("pins the target of a root-owned symlink in a root-owned 0755 parent", func() {
+			f, err := safeio.OpenVolume(link, "share")
+			Expect(err).NotTo(HaveOccurred())
+			defer f.Close() //nolint:errcheck
+			Expect(sameFile(f, target)).To(BeTrue())
+		})
+
+		It("pins the target of a trusted relative symlink to a regular file", func() {
+			file := filepath.Join(target, "file")
+			Expect(os.WriteFile(file, []byte("data"), 0600)).To(Succeed())
+			fileLink := filepath.Join(jobsDir, "file")
+			Expect(os.Symlink("../data/jobs/job/sha/file", fileLink)).To(Succeed())
+
+			f, err := safeio.OpenVolume(fileLink, "share")
+			Expect(err).NotTo(HaveOccurred())
+			defer f.Close() //nolint:errcheck
+			Expect(sameFile(f, file)).To(BeTrue())
+		})
+
+		It("pins the target of a non-root symlink in a root-owned 0755 parent", func() {
+			Expect(os.Lchown(link, 1000, 1000)).To(Succeed())
+
+			f, err := safeio.OpenVolume(link, "share")
+			Expect(err).NotTo(HaveOccurred())
+			defer f.Close() //nolint:errcheck
+			Expect(sameFile(f, target)).To(BeTrue())
+		})
+
+		It("pins a directory below a non-root intermediate symlink in a root-owned 0755 parent", func() {
+			sub := filepath.Join(target, "tmp")
+			Expect(os.Mkdir(sub, 0755)).To(Succeed())
+			Expect(os.Lchown(link, 1000, 1000)).To(Succeed())
+
+			f, err := safeio.OpenVolume(filepath.Join(link, "tmp"), "share")
+			Expect(err).NotTo(HaveOccurred())
+			defer f.Close() //nolint:errcheck
+			Expect(sameFile(f, sub)).To(BeTrue())
+		})
+
+		for _, owner := range []int{0, 1000} {
+			It(fmt.Sprintf("refuses a symlink owned by uid %d in a parent not owned by root", owner), func() {
+				Expect(os.Chown(jobsDir, 1000, 1000)).To(Succeed())
+				Expect(os.Lchown(link, owner, owner)).To(Succeed())
+
+				_, err := safeio.OpenVolume(link, "share")
+				Expect(err).To(MatchError(ContainSubstring("refusing to share symlink at " + link)))
+				var leafErr *safeio.LeafSymlinkError
+				Expect(errors.As(err, &leafErr)).To(BeTrue())
+			})
+		}
+
+		It("refuses a symlink in a sticky, world-writable parent", func() {
+			Expect(os.Chmod(jobsDir, 01777)).To(Succeed())
+
+			_, err := safeio.OpenVolume(link, "share")
+			Expect(err).To(MatchError(ContainSubstring("refusing to share symlink at " + link)))
+		})
+
+		It("refuses a root-owned symlink in a group-writable parent", func() {
+			Expect(os.Chmod(jobsDir, 0775)).To(Succeed())
+
+			_, err := safeio.OpenVolume(link, "share")
+			Expect(err).To(MatchError(ContainSubstring("refusing to share symlink at " + link)))
+		})
+
+		It("refuses a root-owned symlink in an other-writable parent", func() {
+			Expect(os.Chmod(jobsDir, 0757)).To(Succeed())
+
+			_, err := safeio.OpenVolume(link, "share")
+			Expect(err).To(MatchError(ContainSubstring("refusing to share symlink at " + link)))
+		})
+
+		It("refuses a chain whose final link sits in a parent not owned by root", func() {
+			hopDir := filepath.Join(tmpDir, "hop")
+			Expect(os.Mkdir(hopDir, 0755)).To(Succeed())
+			Expect(os.Chown(hopDir, 1000, 1000)).To(Succeed())
+			hop := filepath.Join(hopDir, "job")
+			Expect(os.Symlink(target, hop)).To(Succeed())
+
+			chained := filepath.Join(jobsDir, "chained")
+			Expect(os.Symlink(hop, chained)).To(Succeed())
+
+			_, err := safeio.OpenVolume(chained, "share")
+			Expect(err).To(MatchError(ContainSubstring("refusing to share symlink")))
+		})
+
+		It("refuses a chain whose intermediate link sits in a writable parent", func() {
+			hopDir := filepath.Join(tmpDir, "hop")
+			Expect(os.Mkdir(hopDir, 0755)).To(Succeed())
+			Expect(os.Chmod(hopDir, 0777)).To(Succeed())
+			Expect(os.Symlink(filepath.Dir(target), filepath.Join(hopDir, "dir"))).To(Succeed())
+
+			chained := filepath.Join(jobsDir, "chained")
+			Expect(os.Symlink(filepath.Join(hopDir, "dir", "sha"), chained)).To(Succeed())
+
+			_, err := safeio.OpenVolume(chained, "share")
+			Expect(err).To(MatchError(ContainSubstring("refusing to share symlink")))
+		})
+
+		It("pins the target of a chain where every link is trusted", func() {
+			hopDir := filepath.Join(tmpDir, "hop")
+			Expect(os.Mkdir(hopDir, 0755)).To(Succeed())
+			hop := filepath.Join(hopDir, "job")
+			Expect(os.Symlink(target, hop)).To(Succeed())
+
+			chained := filepath.Join(jobsDir, "chained")
+			Expect(os.Symlink(hop, chained)).To(Succeed())
+
+			f, err := safeio.OpenVolume(chained, "share")
+			Expect(err).NotTo(HaveOccurred())
+			defer f.Close() //nolint:errcheck
+			Expect(sameFile(f, target)).To(BeTrue())
+		})
+
+		It("refuses a symlink loop", func() {
+			loop := filepath.Join(jobsDir, "loop")
+			Expect(os.Symlink(loop, loop)).To(Succeed())
+
+			_, err := safeio.OpenVolume(loop, "share")
+			Expect(errors.Is(err, unix.ELOOP)).To(BeTrue())
+		})
+	})
+})
+
+var _ = Describe("SecureVolume", func() {
+	var tmpDir string
+
+	BeforeEach(func() {
+		if os.Getuid() != 0 {
+			Skip("must run as root to change ownership")
+		}
+
+		var err error
+		tmpDir, err = os.MkdirTemp("", "safeio-secure")
+		Expect(err).NotTo(HaveOccurred())
+
+		tmpDir, err = filepath.EvalSymlinks(tmpDir)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	AfterEach(func() {
+		Expect(os.RemoveAll(tmpDir)).To(Succeed())
+	})
+
+	It("chowns a pinned symlink target directory and sets mode 0700 without touching the link", func() {
+		target := filepath.Join(tmpDir, "data", "job")
+		Expect(os.MkdirAll(target, 0755)).To(Succeed())
+		jobsDir := filepath.Join(tmpDir, "jobs")
+		Expect(os.Mkdir(jobsDir, 0755)).To(Succeed())
+		link := filepath.Join(jobsDir, "job")
+		Expect(os.Symlink(target, link)).To(Succeed())
+
+		f, err := safeio.OpenVolume(link, "share")
+		Expect(err).NotTo(HaveOccurred())
+		defer f.Close() //nolint:errcheck
+
+		Expect(safeio.SecureVolume(f, 1000, 1001)).To(Succeed())
+
+		info, err := os.Stat(target)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.Mode() & os.ModePerm).To(Equal(os.FileMode(0700)))
+		Expect(info.Sys().(*syscall.Stat_t).Uid).To(Equal(uint32(1000)))
+		Expect(info.Sys().(*syscall.Stat_t).Gid).To(Equal(uint32(1001)))
+
+		linkInfo, err := os.Lstat(link)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(linkInfo.Sys().(*syscall.Stat_t).Uid).To(Equal(uint32(0)))
+	})
+
+	It("chowns a pinned regular file without changing its mode", func() {
+		file := filepath.Join(tmpDir, "file")
+		Expect(os.WriteFile(file, []byte("data"), 0640)).To(Succeed())
+
+		f, err := safeio.OpenVolume(file, "share")
+		Expect(err).NotTo(HaveOccurred())
+		defer f.Close() //nolint:errcheck
+
+		Expect(safeio.SecureVolume(f, 1000, 1001)).To(Succeed())
+
+		info, err := os.Stat(file)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.Mode() & os.ModePerm).To(Equal(os.FileMode(0640)))
+		Expect(info.Sys().(*syscall.Stat_t).Uid).To(Equal(uint32(1000)))
 	})
 })

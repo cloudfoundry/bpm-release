@@ -221,7 +221,12 @@ var _ = Describe("RuncAdapter", func() {
 				sentinelFile = filepath.Join(systemRoot, "sentinel.target")
 				Expect(os.WriteFile(sentinelFile, []byte("protected"), 0600)).To(Succeed())
 
-				symlinkPath = filepath.Join(systemRoot, "symlink-vol")
+				linkDir := filepath.Join(systemRoot, "vcap-owned")
+				Expect(os.Mkdir(linkDir, 0755)).To(Succeed())
+				if os.Getuid() == 0 {
+					Expect(os.Chown(linkDir, int(user.UID), int(user.GID))).To(Succeed())
+				}
+				symlinkPath = filepath.Join(linkDir, "symlink-vol")
 				Expect(os.Symlink(sentinelFile, symlinkPath)).To(Succeed())
 
 				procCfg.AdditionalVolumes = append(procCfg.AdditionalVolumes, config.Volume{
@@ -281,6 +286,184 @@ var _ = Describe("RuncAdapter", func() {
 						Expect(mountSharer.sharedMounts).To(ConsistOf(symlinkPath))
 						Expect(mountSharer.pinnedVolumes).To(BeEmpty())
 					})
+				})
+			})
+		})
+
+		Context("when an additional volume is a symlink to the job directory", func() {
+			var jobsDir, target, link string
+
+			ownership := func(path string, follow bool) *syscall.Stat_t {
+				stat := os.Stat
+				if !follow {
+					stat = os.Lstat
+				}
+				info, err := stat(path)
+				Expect(err).NotTo(HaveOccurred())
+				return info.Sys().(*syscall.Stat_t)
+			}
+
+			BeforeEach(func() {
+				if os.Getuid() != 0 {
+					Skip("must run as root to control the ownership the trust check keys off")
+				}
+
+				target = filepath.Join(systemRoot, "data", "jobs", "observability-store", "sha")
+				Expect(os.MkdirAll(target, 0755)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(target, "release-content"), []byte("data"), 0644)).To(Succeed())
+
+				jobsDir = filepath.Join(systemRoot, "jobs")
+				Expect(os.Mkdir(jobsDir, 0755)).To(Succeed())
+				link = filepath.Join(jobsDir, "observability-store")
+				Expect(os.Symlink(target, link)).To(Succeed())
+
+				procCfg.AdditionalVolumes = append(procCfg.AdditionalVolumes, config.Volume{Path: link, Writable: true})
+			})
+
+			It("chowns the target to the job user and sets mode 0700", func() {
+				_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(ownership(target, true).Uid).To(Equal(user.UID))
+				Expect(ownership(target, true).Gid).To(Equal(user.GID))
+				info, err := os.Stat(target)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(info.Mode() & os.ModePerm).To(Equal(os.FileMode(0700)))
+
+				linkInfo, err := os.Lstat(link)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(linkInfo.Mode() & os.ModeSymlink).NotTo(BeZero())
+				Expect(ownership(link, false).Uid).To(Equal(uint32(0)))
+			})
+
+			Context("when the volume is shared", func() {
+				BeforeEach(func() {
+					procCfg.AdditionalVolumes[len(procCfg.AdditionalVolumes)-1].Shared = true
+				})
+
+				It("pins the resolved target for the mount sharer", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).NotTo(HaveOccurred())
+
+					Expect(mountSharer.sharedMounts).To(ConsistOf(link))
+					Expect(mountSharer.pinnedVolumes).To(HaveLen(1))
+					targetInfo, err := os.Stat(target)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(os.SameFile(mountSharer.pinnedVolumes[0], targetInfo)).To(BeTrue())
+				})
+			})
+
+			Context("when a pre-start chown -R made the job user own the symlink", func() {
+				BeforeEach(func() {
+					Expect(os.Lchown(link, int(user.UID), int(user.GID))).To(Succeed())
+					procCfg.AdditionalVolumes = append(procCfg.AdditionalVolumes, config.Volume{
+						Path:            filepath.Join(link, "tmp"),
+						Writable:        true,
+						AllowExecutions: true,
+					})
+				})
+
+				It("chowns the target and the nested volume below the symlink to the job user", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).NotTo(HaveOccurred())
+
+					for _, dir := range []string{target, filepath.Join(target, "tmp")} {
+						Expect(ownership(dir, false).Uid).To(Equal(user.UID))
+						Expect(ownership(dir, false).Gid).To(Equal(user.GID))
+						info, err := os.Lstat(dir)
+						Expect(err).NotTo(HaveOccurred())
+						Expect(info.Mode() & os.ModePerm).To(Equal(os.FileMode(0700)))
+					}
+				})
+			})
+
+			for _, linkOwner := range []string{"root", "the job user"} {
+				Context("when "+linkOwner+" owns the symlink and the job user owns its parent", func() {
+					BeforeEach(func() {
+						Expect(os.Chown(jobsDir, int(user.UID), int(user.GID))).To(Succeed())
+						if linkOwner != "root" {
+							Expect(os.Lchown(link, int(user.UID), int(user.GID))).To(Succeed())
+						}
+					})
+
+					It("refuses the volume and leaves the target unchanged", func() {
+						_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+						Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink " + link)))
+						Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
+					})
+				})
+			}
+
+			Context("when the symlink's parent is sticky and world-writable", func() {
+				BeforeEach(func() {
+					Expect(os.Chmod(jobsDir, 01777)).To(Succeed())
+				})
+
+				It("refuses the volume and leaves the target unchanged", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink " + link)))
+					Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
+				})
+			})
+
+			Context("when the symlink's parent is group-writable", func() {
+				BeforeEach(func() {
+					Expect(os.Chmod(jobsDir, 0775)).To(Succeed())
+				})
+
+				It("refuses the volume and leaves the target unchanged", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink " + link)))
+					Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
+				})
+			})
+
+			Context("when the symlink's parent is other-writable", func() {
+				BeforeEach(func() {
+					Expect(os.Chmod(jobsDir, 0757)).To(Succeed())
+				})
+
+				It("refuses the volume and leaves the target unchanged", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink " + link)))
+					Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
+				})
+			})
+
+			Context("when a later link in the chain is not trusted", func() {
+				BeforeEach(func() {
+					hopDir := filepath.Join(systemRoot, "hop")
+					Expect(os.Mkdir(hopDir, 0755)).To(Succeed())
+					Expect(os.Chown(hopDir, int(user.UID), int(user.GID))).To(Succeed())
+					hop := filepath.Join(hopDir, "observability-store")
+					Expect(os.Symlink(target, hop)).To(Succeed())
+
+					Expect(os.Remove(link)).To(Succeed())
+					Expect(os.Symlink(hop, link)).To(Succeed())
+				})
+
+				It("refuses the volume and leaves the target unchanged", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume at symlink " + link)))
+					Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
+				})
+			})
+
+			Context("when an intermediate link in the chain sits in a writable directory", func() {
+				BeforeEach(func() {
+					hopDir := filepath.Join(systemRoot, "hop")
+					Expect(os.Mkdir(hopDir, 0755)).To(Succeed())
+					Expect(os.Chmod(hopDir, 0777)).To(Succeed())
+					Expect(os.Symlink(filepath.Dir(target), filepath.Join(hopDir, "dir"))).To(Succeed())
+
+					Expect(os.Remove(link)).To(Succeed())
+					Expect(os.Symlink(filepath.Join(hopDir, "dir", "sha"), link)).To(Succeed())
+				})
+
+				It("refuses the volume and leaves the target unchanged", func() {
+					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
+					Expect(err).To(MatchError(ContainSubstring("refusing to configure additional volume")))
+					Expect(ownership(target, true).Uid).To(Equal(uint32(0)))
 				})
 			})
 		})
@@ -588,7 +771,7 @@ var _ = Describe("RuncAdapter", func() {
 				It("refuses to follow the intermediate symlink and does not alter the target", func() {
 					_, _, err := runcAdapter.CreateJobPrerequisites(bpmCfg, procCfg, user)
 					Expect(err).To(HaveOccurred())
-					Expect(err.Error()).To(ContainSubstring("refusing to chmod symlink"))
+					Expect(err.Error()).To(ContainSubstring("refusing to configure additional volume through symlink"))
 
 					Expect(ownerUID(hostTarget)).To(Equal(uint32(0)), "host target was chowned to vcap — CONTAINER ESCAPE")
 					leafInfo, statErr := os.Lstat(filepath.Join(hostTarget, "leaf"))

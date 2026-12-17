@@ -85,7 +85,14 @@ func (a *RuncAdapter) CreateJobPrerequisites(
 		return nil, nil, err
 	}
 
-	var dirsToCreate, pathsToChown []string
+	var dirsToCreate []string
+	var volumes []*os.File
+	defer func() {
+		for _, volume := range volumes {
+			_ = volume.Close() //nolint:errcheck
+		}
+	}()
+
 	for _, vol := range procCfg.AdditionalVolumes {
 		if vol.Shared {
 			if err := a.makeShared(vol); err != nil {
@@ -97,18 +104,13 @@ func (a *RuncAdapter) CreateJobPrerequisites(
 			continue
 		}
 
-		fi, err := lstatVolumePath(vol.Path)
-		if os.IsNotExist(err) {
+		volume, err := openVolume(vol.Path)
+		if errors.Is(err, os.ErrNotExist) {
 			dirsToCreate = append(dirsToCreate, vol.Path)
 		} else if err != nil {
 			return nil, nil, err
 		} else {
-			if fi.IsDir() && fi.Mode() != 0700 {
-				if err := safeio.Lchmod(vol.Path, 0700); err != nil {
-					return nil, nil, err
-				}
-			}
-			pathsToChown = append(pathsToChown, vol.Path)
+			volumes = append(volumes, volume)
 		}
 	}
 
@@ -142,24 +144,22 @@ func (a *RuncAdapter) CreateJobPrerequisites(
 		return nil, nil, err
 	}
 
-	err = chownPaths(pathsToChown, user)
-	if err != nil {
-		return nil, nil, err
+	for _, volume := range volumes {
+		if err := safeio.SecureVolume(volume, int(user.UID), int(user.GID)); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	return createLogFiles(bpmCfg, user)
 }
 
-// lstatVolumePath inspects a volume path and rejects a symlink at the leaf.
-func lstatVolumePath(path string) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
+func openVolume(path string) (*os.File, error) {
+	volume, err := safeio.OpenVolume(path, "configure additional volume through")
+	var leafErr *safeio.LeafSymlinkError
+	if errors.As(err, &leafErr) {
 		return nil, fmt.Errorf("refusing to configure additional volume at symlink %s", path)
 	}
-	return info, nil
+	return volume, err
 }
 
 func (a *RuncAdapter) makeShared(volume config.Volume) error {
@@ -173,7 +173,7 @@ func (a *RuncAdapter) makeShared(volume config.Volume) error {
 		return a.shareMount(volume.Path, nil)
 	}
 
-	pinned, err := safeio.OpenVolume(volume.Path)
+	pinned, err := safeio.OpenVolume(volume.Path, "share")
 	if err != nil {
 		return err
 	}
@@ -195,17 +195,6 @@ func createDirs(dirs []string, user specs.User) error {
 
 func createDirFor(path string, uid, gid int) error {
 	return safeio.MkdirAllChown(path, uid, gid)
-}
-
-func chownPaths(paths []string, user specs.User) error {
-	for _, path := range paths {
-		err := safeio.Lchown(path, int(user.UID), int(user.GID))
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 func createLogFiles(bpmCfg *config.BPMConfig, user specs.User) (*os.File, *os.File, error) {
