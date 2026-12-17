@@ -190,12 +190,13 @@ var _ = Describe("BPM run command", func() {
 		It("allows stop while run is active and rejects a duplicate run", func() {
 			first, err := gexec.Start(s.BPMCmd("run", errandJob, "-p", "errand"), GinkgoWriter, GinkgoWriter)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(func() string {
+			// `bpm list` fails until `bpm run` has created the runc root, so retry.
+			Eventually(func(g Gomega) string {
 				cmd := s.BPMCmd("list")
 				out, err := cmd.CombinedOutput()
-				Expect(err).NotTo(HaveOccurred())
+				g.Expect(err).NotTo(HaveOccurred(), string(out))
 				return string(out)
-			}).Should(ContainSubstring(errandJob))
+			}).Should(MatchRegexp(errandJob + `\.errand\s+\d+\s+running`))
 
 			second, err := gexec.Start(s.BPMCmd("run", errandJob, "-p", "errand"), GinkgoWriter, GinkgoWriter)
 			Expect(err).NotTo(HaveOccurred())
