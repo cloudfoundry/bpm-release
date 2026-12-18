@@ -338,6 +338,7 @@ exit 1
 			originalEnv := os.Environ()
 			os.Clearenv()
 			defer func() {
+				os.Clearenv()
 				for _, entry := range originalEnv {
 					key, value, found := strings.Cut(entry, "=")
 					if found {
