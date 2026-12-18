@@ -264,10 +264,12 @@ func (a *RuncAdapter) BuildSpec(
 			}
 			if rule != nil {
 				opts = append(opts, AllowDevices())
-				deviceRules = append(deviceRules, *rule)
 			}
 
-			ms.addMounts([]specs.Mount{IdentityMount(vol.Path, opts...)})
+			// A duplicate volume is dropped, so its device rule must be too.
+			if ms.addMount(IdentityMount(vol.Path, opts...)) && rule != nil {
+				deviceRules = append(deviceRules, *rule)
+			}
 		}
 	}
 

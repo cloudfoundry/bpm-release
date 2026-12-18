@@ -1176,6 +1176,34 @@ var _ = Describe("RuncAdapter", func() {
 					}))
 				})
 
+				Context("when the same device is listed again as writable", func() {
+					BeforeEach(func() {
+						procCfg.Unsafe.UnrestrictedVolumes = []config.Volume{
+							{Path: "/dev/null", MountOnly: true},
+							{Path: "/dev/null", Writable: true, MountOnly: true},
+						}
+					})
+
+					It("allows only the access of the mount it keeps", func() {
+						spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+						Expect(err).NotTo(HaveOccurred())
+
+						Expect(spec.Mounts).To(HaveMount(specs.Mount{
+							Destination: "/dev/null",
+							Type:        "bind",
+							Source:      "/dev/null",
+							Options:     []string{"dev", "nosuid", "noexec", "rbind", "ro"},
+						}))
+						Expect(spec.Linux.Resources.Devices).To(ConsistOf(specs.LinuxDeviceCgroup{
+							Allow:  true,
+							Type:   "c",
+							Major:  &major,
+							Minor:  &minor,
+							Access: "r",
+						}))
+					})
+				})
+
 				Context("when the volume is not writable", func() {
 					BeforeEach(func() {
 						procCfg.Unsafe.UnrestrictedVolumes[0].Writable = false
