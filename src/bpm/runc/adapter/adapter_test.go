@@ -1128,6 +1128,22 @@ var _ = Describe("RuncAdapter", func() {
 				Expect(spec.Linux.Resources.Devices).To(BeEmpty())
 			})
 
+			It("cleans the destination of a volume but keeps its source", func() {
+				procCfg.Unsafe.UnrestrictedVolumes = []config.Volume{
+					{Path: "/unrestricted/link/../volume"},
+				}
+
+				spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(spec.Mounts).To(HaveMount(specs.Mount{
+					Destination: "/unrestricted/volume",
+					Type:        "bind",
+					Source:      "/unrestricted/link/../volume",
+					Options:     []string{"nodev", "nosuid", "noexec", "rbind", "ro"},
+				}))
+			})
+
 			Context("when a volume is a device node", func() {
 				var major, minor int64
 

@@ -266,8 +266,12 @@ func (a *RuncAdapter) BuildSpec(
 				opts = append(opts, AllowDevices())
 			}
 
+			// Only the destination is cleaned: cleaning the source could name a
+			// different file when the path has a symlink followed by "..".
+			mount := Mount(vol.Path, filepath.Clean(vol.Path), opts...)
+
 			// A duplicate volume is dropped, so its device rule must be too.
-			if ms.addMount(IdentityMount(vol.Path, opts...)) && rule != nil {
+			if ms.addMount(mount) && rule != nil {
 				deviceRules = append(deviceRules, *rule)
 			}
 		}
@@ -426,7 +430,7 @@ func (a *RuncAdapter) globExpandVolumes(volumes []config.Volume) ([]config.Volum
 
 		for _, match := range matches {
 			v := volume
-			v.Path = filepath.Clean(match)
+			v.Path = match
 			expandedVolumes = append(expandedVolumes, v)
 		}
 	}
