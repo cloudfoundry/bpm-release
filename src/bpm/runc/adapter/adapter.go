@@ -426,7 +426,7 @@ func (a *RuncAdapter) globExpandVolumes(volumes []config.Volume) ([]config.Volum
 
 		for _, match := range matches {
 			v := volume
-			v.Path = match
+			v.Path = filepath.Clean(match)
 			expandedVolumes = append(expandedVolumes, v)
 		}
 	}
