@@ -22,6 +22,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -30,6 +31,9 @@ type Artifact struct {
 	LinkPath   string
 	LinkTarget string
 	JobDir     string
+	// DataDir is the ephemeral disk the agent mounts after boot. A JobDir
+	// link into it is only judged once the data dir is ready.
+	DataDir string
 }
 
 var DefaultArtifacts = []Artifact{
@@ -38,12 +42,15 @@ var DefaultArtifacts = []Artifact{
 		LinkPath:   "/var/vcap/jobs/bpm/bin/bpm",
 		LinkTarget: "/usr/bin/bpm",
 		JobDir:     "/var/vcap/jobs/bpm",
+		DataDir:    "/var/vcap/data",
 	},
 }
 
 type Reconciler struct {
 	Artifacts []Artifact
 	Logger    *log.Logger
+	// DataDirReady reports whether a data dir can be judged; nil uses dataDirReady.
+	DataDirReady func(string) bool
 }
 
 func NewReconciler(artifacts []Artifact, logger *log.Logger) *Reconciler {
@@ -71,6 +78,17 @@ func (r *Reconciler) ReconcileAll() ([]string, error) {
 }
 
 func (r *Reconciler) Reconcile(a Artifact) (bool, error) {
+	// At boot the deployed bpm job links into the ephemeral disk, which the
+	// agent mounts only after this runs. The link is not dangling, just not
+	// resolvable yet: replacing it would swap the deployment's bpm for the
+	// stemcell's until the next deploy.
+	if r.awaitingDataDir(a) {
+		if r.Logger != nil {
+			r.Logger.Printf("artifact %s: %s links into %s, which is not set up yet; leaving it", a.Name, a.JobDir, a.DataDir)
+		}
+		return false, nil
+	}
+
 	fi, err := os.Lstat(a.LinkPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		if r.Logger != nil {
@@ -124,6 +142,49 @@ func (r *Reconciler) Reconcile(a Artifact) (bool, error) {
 		r.Logger.Printf("successfully restored %s -> %s", a.LinkPath, a.LinkTarget)
 	}
 	return true, nil
+}
+
+func (r *Reconciler) awaitingDataDir(a Artifact) bool {
+	if a.DataDir == "" || a.JobDir == "" {
+		return false
+	}
+	target, err := os.Readlink(a.JobDir)
+	if err != nil || !strings.HasPrefix(filepath.Clean(target), filepath.Clean(a.DataDir)+string(filepath.Separator)) {
+		return false
+	}
+	ready := r.DataDirReady
+	if ready == nil {
+		ready = dataDirReady
+	}
+	return !ready(a.DataDir)
+}
+
+// dataDirReady reports whether the agent has set up dir: it is a mount point,
+// or it already has entries. Before the agent mounts the ephemeral disk the
+// stemcell's mount point is empty. The second check covers VMs whose data dir
+// stays on the root filesystem (no ephemeral disk mounted), where dir is never
+// a mount point.
+func dataDirReady(dir string) bool {
+	return isMountPoint(dir) || hasEntries(dir)
+}
+
+func hasEntries(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()               //nolint:errcheck
+	names, _ := f.Readdirnames(1) //nolint:errcheck
+	return len(names) > 0
+}
+
+// isMountPoint reports whether dir is on a different device than its parent.
+func isMountPoint(dir string) bool {
+	var st, parent syscall.Stat_t
+	if syscall.Stat(dir, &st) != nil || syscall.Stat(filepath.Dir(dir), &parent) != nil {
+		return false
+	}
+	return st.Dev != parent.Dev
 }
 
 // unresolvable reports whether a Stat error means the link's target cannot be

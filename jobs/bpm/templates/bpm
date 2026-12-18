@@ -6,4 +6,4 @@
 # Refer to https://github.com/golang/go/issues/59064 for more info
 ulimit -n 524288
 
-/var/vcap/packages/bpm/bin/bpm "$@"
+exec /var/vcap/packages/bpm/bin/bpm "$@"

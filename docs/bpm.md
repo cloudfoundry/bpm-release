@@ -41,6 +41,32 @@ performance restrictions imposed upon them but processes do share portions of
 the filesystem. Processes are *always* collocated on the same machine as each
 other.
 
+### Foreground processes under systemd
+
+`bpm run --systemd <job> -p <process>` is intended for a systemd unit with
+`Type=notify`. BPM sends `READY=1` when the process is running and its optional
+`ready_check` succeeds. Checks run inside the container once per second; each
+failed attempt is logged to `bpm.log` with its exit error and output. Like a
+process, a check has an `executable` and optional `args`
+(`ready_check: {executable: /var/vcap/packages/x/bin/check, args: [--port, "8080"]}`);
+it is run directly, not through a shell, with the process's user,
+environment, working directory and volumes. `ready_timeout` defaults to `5m`.
+BPM only validates it; the BOSH agent, which generates the unit, sets it as
+the unit's `TimeoutStartSec`, and BPM retries the check until systemd times
+the start out. `NOTIFY_SOCKET` alone does not enable systemd behavior.
+
+On SIGTERM, `bpm run --systemd` sends the configured shutdown signal, waits up
+to 15 seconds, and then forcefully removes the container. A requested stop
+returns success and logs the workload's actual exit status. Use
+`KillMode=mixed`, `TimeoutStopSec=20s`, and
+`ExecStopPost=bpm stop <job> -p <process>` so systemd can stop the foreground
+runner and clean up a leftover container after a forced kill.
+
+Under systemd, runc places each workload in a sibling scope, outside the
+`bpm run` service cgroup. BPM's `limits` apply to that scope. Unit-level
+`MemoryMax=`, `CPUQuota=`, and resource accounting do not cover the workload;
+configure workload limits in `bpm.yml`.
+
 Due to how common the case of a single process per job is you can generally
 omit the process argument from many of the `bpm` commands. In this case the job
 name is reused as the process name.

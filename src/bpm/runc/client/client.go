@@ -147,6 +147,34 @@ func (c *RuncClient) Exec(containerID, command string, stdin io.Reader, stdout, 
 	return runcCmd.Run()
 }
 
+// ExecCommand runs command (an executable path plus args) inside the container
+// without a tty or shell and returns its exit status as an *exec.ExitError.
+func (c *RuncClient) ExecCommand(containerID string, process specs.Process, command []string, stdout, stderr io.Writer) error {
+	process.Args = command
+	process.Terminal = false
+	data, err := json.Marshal(process)
+	if err != nil {
+		return err
+	}
+	processFile, err := os.CreateTemp("", "bpm-runc-exec-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(processFile.Name()) //nolint:errcheck
+	if _, err := processFile.Write(data); err != nil {
+		processFile.Close() //nolint:errcheck
+		return err
+	}
+	if err := processFile.Close(); err != nil {
+		return err
+	}
+	runcCmd := c.buildCmd("exec", "--process", processFile.Name(), containerID)
+	runcCmd.Stdout = stdout
+	runcCmd.Stderr = stderr
+
+	return runcCmd.Run()
+}
+
 // ContainerState returns the following:
 //   - state, nil if the job is running,and no errors were encountered.
 //   - nil,nil if the container state is not running and no other errors were encountered
@@ -239,5 +267,16 @@ func (c *RuncClient) buildCmd(command string, extra ...string) *exec.Cmd {
 	}
 	args = append(args, command)
 	args = append(args, extra...)
-	return exec.Command(c.runcPath, args...)
+	cmd := exec.Command(c.runcPath, args...)
+	cmd.Env = []string{}
+	// runc implements its own NOTIFY_SOCKET proxying: `runc run` waits for the
+	// container to send READY=1 and, if the workload exits first, never reaps
+	// it, so bpm would hang. Readiness is bpm's job (`bpm run --systemd`), so
+	// runc never sees the socket, with or without --systemd.
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "NOTIFY_SOCKET=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	return cmd
 }

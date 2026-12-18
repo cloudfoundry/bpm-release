@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	yaml "gopkg.in/yaml.v3"
 
@@ -46,6 +47,47 @@ type ProcessConfig struct {
 	WorkDir           string            `yaml:"workdir"`
 	Unsafe            *Unsafe           `yaml:"unsafe"`
 	ShutdownSignal    string            `yaml:"shutdown_signal"`
+	ReadyCheck        *ReadyCheck       `yaml:"ready_check,omitempty"`
+	ReadyTimeout      string            `yaml:"ready_timeout,omitempty"`
+}
+
+// ReadyCheck is the command BPM runs inside the container to decide that a
+// process is ready. Like a process, it has an executable and optional args,
+// and runs directly, without a shell.
+type ReadyCheck struct {
+	Executable string   `yaml:"executable"`
+	Args       []string `yaml:"args,omitempty"`
+}
+
+func (r *ReadyCheck) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("ready_check must be a mapping with an executable and optional args")
+	}
+	type plain ReadyCheck
+	return value.Decode((*plain)(r))
+}
+
+// Command returns the executable followed by its arguments.
+func (r *ReadyCheck) Command() []string {
+	return append([]string{r.Executable}, r.Args...)
+}
+
+// DefaultReadyTimeout is used when a process sets no ready_timeout. BPM does
+// not enforce it; systemd units use it as TimeoutStartSec.
+const DefaultReadyTimeout = 5 * time.Minute
+
+func (c *ProcessConfig) ParseReadyTimeout() (time.Duration, error) {
+	if c.ReadyTimeout == "" {
+		return DefaultReadyTimeout, nil
+	}
+	d, err := time.ParseDuration(c.ReadyTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("invalid ready_timeout %q: %w", c.ReadyTimeout, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid ready_timeout %q: must be positive", c.ReadyTimeout)
+	}
+	return d, nil
 }
 
 type Limits struct {
@@ -134,6 +176,14 @@ func (c *ProcessConfig) Validate(boshEnv *bosh.Env, defaultVolumes []string) err
 		return fmt.Errorf(
 			"shutdown signal should either be 'TERM' or 'INT' (or left unspecified), but got '%s'",
 			c.ShutdownSignal)
+	}
+
+	if _, err := c.ParseReadyTimeout(); err != nil {
+		return err
+	}
+
+	if c.ReadyCheck != nil && c.ReadyCheck.Executable == "" {
+		return errors.New("ready_check must have an executable")
 	}
 
 	return nil
