@@ -50,9 +50,11 @@ failed attempt is logged to `bpm.log` with its exit error and output. Like a
 process, a check has an `executable` and optional `args`
 (`ready_check: {executable: /var/vcap/packages/x/bin/check, args: [--port, "8080"]}`);
 it is run directly, not through a shell, with the process's user,
-environment, working directory and volumes. `ready_timeout` defaults to `5m` and is the
-systemd unit's `TimeoutStartSec`; BPM retries the check until the unit start
-times out. `NOTIFY_SOCKET` alone does not enable systemd behavior.
+environment, working directory and volumes. `ready_timeout` defaults to `5m`.
+BPM validates and logs this value, but does not set or enforce the systemd
+unit's `TimeoutStartSec`. For a manually authored unit, set
+`TimeoutStartSec=5min` by default, or set it to the configured `ready_timeout`
+value. `NOTIFY_SOCKET` alone does not enable systemd behavior.
 
 On SIGTERM, `bpm run --systemd` sends the configured shutdown signal, waits up
 to 15 seconds, and then forcefully removes the container. A requested stop

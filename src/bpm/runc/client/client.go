@@ -268,6 +268,7 @@ func (c *RuncClient) buildCmd(command string, extra ...string) *exec.Cmd {
 	args = append(args, command)
 	args = append(args, extra...)
 	cmd := exec.Command(c.runcPath, args...)
+	cmd.Env = []string{}
 	// runc implements its own NOTIFY_SOCKET proxying: `runc run` waits for the
 	// container to send READY=1 and, if the workload exits first, never reaps
 	// it, so bpm would hang. Readiness is bpm's job (`bpm run --systemd`), so

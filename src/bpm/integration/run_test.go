@@ -222,7 +222,7 @@ var _ = Describe("BPM run command", func() {
 			containerWorkDir := filepath.Join("/var/vcap/jobs", errandJob, "bin")
 			containerCheckPath := filepath.Join(containerWorkDir, "ready-check")
 			containerMarker := filepath.Join("/var/vcap/sys/log", errandJob, "ready-check.attempted")
-			check := fmt.Sprintf("#!/bin/sh\nif [ ! -f %q ]; then touch %q; echo waiting; exit 1; fi\ntest \"$READY_CHECK_SENTINEL\" = passed\ntest \"$PWD\" = %q\n", containerMarker, containerMarker, containerWorkDir)
+			check := fmt.Sprintf("#!/bin/sh\nset -e\nif [ ! -f %q ]; then touch %q; echo waiting; exit 1; fi\ntest \"$READY_CHECK_SENTINEL\" = passed\ntest \"$PWD\" = %q\n", containerMarker, containerMarker, containerWorkDir)
 			Expect(os.WriteFile(checkPath, []byte(check), 0755)).To(Succeed())
 			configPath := s.Path("jobs", errandJob, "config", "bpm.yml")
 			Expect(os.MkdirAll(filepath.Dir(configPath), 0755)).To(Succeed())
@@ -258,14 +258,13 @@ var _ = Describe("BPM run command", func() {
 		notify, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: notifyPath, Net: "unixgram"})
 		Expect(err).NotTo(HaveOccurred())
 		defer notify.Close() //nolint:errcheck
-		Expect(notify.SetReadDeadline(time.Now().Add(250 * time.Millisecond))).To(Succeed())
-
 		cmd := s.BPMCmd("run", errandJob, "-p", "errand")
 		cmd.Env = append(cmd.Env, "NOTIFY_SOCKET="+notifyPath)
 		session, err := gexec.Start(cmd, GinkgoWriter, GinkgoWriter)
 		Expect(err).NotTo(HaveOccurred())
 		Eventually(session).Should(gexec.Exit(0))
 
+		Expect(notify.SetReadDeadline(time.Now().Add(250 * time.Millisecond))).To(Succeed())
 		buffer := make([]byte, 128)
 		_, _, err = notify.ReadFromUnix(buffer)
 		if err != nil {

@@ -34,8 +34,10 @@ import (
 )
 
 const (
-	readyPollInterval  = 250 * time.Millisecond
-	readyCheckInterval = 1 * time.Second
+	readyPollInterval          = 250 * time.Millisecond
+	readyCheckInterval         = 1 * time.Second
+	maxReadyCheckOutputBytes   = 64 * 1024
+	readyCheckOutputTruncation = "\n... output truncated ..."
 )
 
 var (
@@ -314,13 +316,17 @@ func notifyWhenReady(runcLifecycle *lifecycle.RuncLifecycle, procCfg *config.Pro
 	if procCfg.ReadyCheck != nil {
 		sendNotify(l, "STATUS=container running; waiting for ready_check")
 		for attempt := 1; ; attempt++ {
-			var out bytes.Buffer
-			err := runcLifecycle.RunCheck(l, bpmCfg, procCfg, procCfg.ReadyCheck.Command(), &out, &out)
+			out := newLimitedBuffer(maxReadyCheckOutputBytes)
+			err := runcLifecycle.RunCheck(l, bpmCfg, procCfg, procCfg.ReadyCheck.Command(), out, out)
 			if err == nil {
 				l.Info("ready-check-passed", lager.Data{"attempt": attempt})
 				break
 			}
-			l.Info("ready-check-failed", lager.Data{"attempt": attempt, "error": err.Error(), "output": out.String()})
+			output := out.String()
+			if out.Truncated() {
+				output += readyCheckOutputTruncation
+			}
+			l.Info("ready-check-failed", lager.Data{"attempt": attempt, "error": err.Error(), "output": output})
 			select {
 			case <-done:
 				return
@@ -330,6 +336,34 @@ func notifyWhenReady(runcLifecycle *lifecycle.RuncLifecycle, procCfg *config.Pro
 	}
 
 	sendNotify(l, "READY=1\nSTATUS=ready")
+}
+
+type limitedBuffer struct {
+	bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.Len()
+	if remaining <= 0 {
+		b.truncated = b.truncated || len(p) > 0
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		b.truncated = true
+		b.Buffer.Write(p[:remaining])
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
+}
+
+func (b *limitedBuffer) Truncated() bool {
+	return b.truncated
 }
 
 func sendNotify(l lager.Logger, state string) {

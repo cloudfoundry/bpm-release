@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -333,6 +334,31 @@ exit 1
 	})
 
 	Describe("the runc environment", func() {
+		It("does not inherit NOTIFY_SOCKET when it is the only environment variable", func() {
+			originalEnv := os.Environ()
+			os.Clearenv()
+			defer func() {
+				for _, entry := range originalEnv {
+					key, value, found := strings.Cut(entry, "=")
+					if found {
+						if err := os.Setenv(key, value); err != nil {
+							GinkgoT().Errorf("failed to restore environment: %s", err)
+						}
+					}
+				}
+			}()
+			Expect(os.Setenv("NOTIFY_SOCKET", "/run/systemd/notify")).To(Succeed())
+
+			tempDir := GinkgoT().TempDir()
+			fakeRuncPath := filepath.Join(tempDir, "fake-runc")
+			Expect(os.WriteFile(fakeRuncPath, []byte("#!/bin/sh\nenv\n"), 0700)).To(Succeed())
+			runcClient = client.NewRuncClient(fakeRuncPath, "/runc-root", false)
+
+			var output bytes.Buffer
+			Expect(runcClient.ExecCommand("job.proc", specs.Process{}, []string{"/bin/true"}, &output, &output)).To(Succeed())
+			Expect(output.String()).NotTo(ContainSubstring("NOTIFY_SOCKET"))
+		})
+
 		It("never passes NOTIFY_SOCKET to runc", func() {
 			// With NOTIFY_SOCKET set, `runc run` proxies sd_notify and waits for the
 			// container to send READY=1; if the workload exits first runc never
