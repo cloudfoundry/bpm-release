@@ -258,20 +258,21 @@ func (a *RuncAdapter) BuildSpec(
 		for _, vol := range filteredVolumes {
 			opts := volumeMountOptions(vol)
 
+			// Only the destination is cleaned: cleaning the source could name a
+			// different file when the path has a symlink followed by "..".
+			dst := filepath.Clean(vol.Path)
+
+			// A duplicate volume is dropped, so it gets no device rule either.
+			if !ms.addMount(Mount(vol.Path, dst, opts...)) {
+				continue
+			}
+
 			rule, err := deviceRule(vol)
 			if err != nil {
 				return specs.Spec{}, err
 			}
 			if rule != nil {
-				opts = append(opts, AllowDevices())
-			}
-
-			// Only the destination is cleaned: cleaning the source could name a
-			// different file when the path has a symlink followed by "..".
-			mount := Mount(vol.Path, filepath.Clean(vol.Path), opts...)
-
-			// A duplicate volume is dropped, so its device rule must be too.
-			if ms.addMount(mount) && rule != nil {
+				ms.set[dst] = Mount(vol.Path, dst, append(opts, AllowDevices())...)
 				deviceRules = append(deviceRules, *rule)
 			}
 		}

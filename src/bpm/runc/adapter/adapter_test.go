@@ -1157,6 +1157,15 @@ var _ = Describe("RuncAdapter", func() {
 				))
 			})
 
+			It("drops a duplicate volume without looking at it on the host", func() {
+				// Looking at a path below a file fails with ENOTDIR.
+				procCfg.AdditionalVolumes = []config.Volume{{Path: "/dev/null/volume"}}
+				procCfg.Unsafe.UnrestrictedVolumes = []config.Volume{{Path: "/dev/null/volume"}}
+
+				_, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
 			Context("when a volume is a device node", func() {
 				var major, minor int64
 
