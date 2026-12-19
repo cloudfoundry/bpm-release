@@ -1144,6 +1144,19 @@ var _ = Describe("RuncAdapter", func() {
 				}))
 			})
 
+			It("does not add a volume under a bosh mount, however its path is spelled", func() {
+				procCfg.Unsafe.UnrestrictedVolumes = []config.Volume{
+					{Path: "/var/vcap//jobs/example/config/config.yml"},
+				}
+
+				spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(spec.Mounts).NotTo(ContainElement(
+					HaveField("Destination", "/var/vcap/jobs/example/config/config.yml"),
+				))
+			})
+
 			Context("when a volume is a device node", func() {
 				var major, minor int64
 

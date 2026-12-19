@@ -353,7 +353,7 @@ func filterVolumesUnderBoshMounts(boshMounts []specs.Mount, unrestrictedVolumes 
 			// have a name that is a sub-string of the existing job. For example the job `service-metrics` should be
 			// able to have an unrestricted volume mount of the `service-metrics-adapter` job directory.
 			boshMountDirParts := strings.Split(m.Destination, fmt.Sprintf("%c", filepath.Separator))
-			volumeDirParts := strings.Split(v.Path, fmt.Sprintf("%c", filepath.Separator))
+			volumeDirParts := strings.Split(filepath.Clean(v.Path), fmt.Sprintf("%c", filepath.Separator))
 
 			if len(boshMountDirParts) <= len(volumeDirParts) {
 				volumeDirPartsPrefix := volumeDirParts[:len(boshMountDirParts)]
