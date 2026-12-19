@@ -16,6 +16,7 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -506,6 +507,13 @@ var _ = Describe("start", func() {
 			device = filepath.Join(boshRoot, "fuse")
 			Expect(unix.Mknod(device, unix.S_IFCHR, int(unix.Mkdev(10, 229)))).To(Succeed())
 			Expect(os.Chmod(device, 0666)).To(Succeed())
+
+			f, err := os.Open(device)
+			if errors.Is(err, unix.ENODEV) || errors.Is(err, unix.ENXIO) {
+				Skip("the host has no FUSE driver")
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Close()).To(Succeed())
 
 			cfg.Processes[0].Args = []string{"-c", fmt.Sprintf(
 				`(: < %[1]s) && echo "read allowed" || echo "read denied"; `+
