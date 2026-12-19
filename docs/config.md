@@ -124,6 +124,10 @@ paths also listed in `additional_volumes` are not covered. The process still
 needs file permissions on the device node, so a job that runs as `vcap` usually
 changes its owner in a pre-start script.
 
+Every device that a wildcard matches is allowed, and a symbolic link is followed
+to the device it names. List only paths in directories that only root can write,
+such as `/dev`.
+
 ```yaml
 unsafe:
   unrestricted_volumes:
