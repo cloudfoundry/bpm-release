@@ -119,9 +119,10 @@ An unrestricted volume whose path is a character or block device on the host
 the container's device rules allow that device: read and write when the volume
 is `writable`, read only otherwise. This adds to the devices runc always
 allows, such as `/dev/null`; it does not restrict those. Device nodes under a
-directory bpm already mounts for the job, such as `/var/vcap/data/<job>`, are
-not covered. The process still needs file permissions on the device node, so a
-job that runs as `vcap` usually changes its owner in a pre-start script.
+directory bpm already mounts for the job, such as `/var/vcap/data/<job>`, and
+paths also listed in `additional_volumes` are not covered. The process still
+needs file permissions on the device node, so a job that runs as `vcap` usually
+changes its owner in a pre-start script.
 
 ```yaml
 unsafe:
