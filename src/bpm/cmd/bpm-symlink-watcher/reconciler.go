@@ -71,13 +71,15 @@ func (r *Reconciler) ReconcileAll() ([]string, error) {
 }
 
 func (r *Reconciler) Reconcile(a Artifact) (bool, error) {
+	// The agent owns a symlinked job dir, even one that doesn't resolve yet.
+	if owned, err := agentOwned(a.JobDir); err != nil || owned {
+		return false, err
+	}
+
 	fi, err := os.Lstat(a.LinkPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		if r.Logger != nil {
 			r.Logger.Printf("artifact %s (%s) does not exist; restoring fallback %s", a.Name, a.LinkPath, a.LinkTarget)
-		}
-		if err := removeDanglingSymlink(a.JobDir); err != nil {
-			return false, err
 		}
 		created, err := symlinkIfAbsent(a.LinkTarget, a.LinkPath)
 		if err != nil {
@@ -126,24 +128,24 @@ func (r *Reconciler) Reconcile(a Artifact) (bool, error) {
 	return true, nil
 }
 
+func agentOwned(jobDir string) (bool, error) {
+	if jobDir == "" {
+		return false, nil
+	}
+	fi, err := os.Lstat(jobDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fi.Mode()&fs.ModeSymlink != 0, nil
+}
+
 // unresolvable reports whether a Stat error means the link's target cannot be
 // reached, as opposed to a transient failure where the target may exist.
 func unresolvable(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR)
-}
-
-func removeDanglingSymlink(path string) error {
-	if path == "" {
-		return nil
-	}
-	fi, err := os.Lstat(path)
-	if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
-		return nil
-	}
-	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return os.Remove(path)
 }
 
 // symlinkIfAbsent creates linkPath without replacing anything, so a file or
