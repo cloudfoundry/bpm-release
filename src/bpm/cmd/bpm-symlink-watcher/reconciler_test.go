@@ -187,50 +187,93 @@ func TestReconcileAll_MissingFallbackNotRewritten(t *testing.T) {
 	}
 }
 
-func TestReconcileAll_DanglingParentRestored(t *testing.T) {
-	root, r := setupTestRoot(t)
-
-	// Simulate /var/vcap/jobs/bpm itself being a dangling symlink
-	// (e.g. after agent crash between Disable() and Uninstall())
-	danglingParentTarget := filepath.Join(root, "var", "vcap", "data", "jobs", "bpm", "removed-digest")
-	jobsBpmDir := filepath.Join(root, "var", "vcap", "jobs", "bpm")
-
-	if err := os.MkdirAll(filepath.Dir(jobsBpmDir), 0o755); err != nil {
+func linkJobDir(t *testing.T, r *Reconciler, target string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(r.Artifacts[0].JobDir), 0o755); err != nil {
 		t.Fatalf("mkdir jobs dir: %v", err)
 	}
-	if err := os.Symlink(danglingParentTarget, jobsBpmDir); err != nil {
-		t.Fatalf("symlinking dangling jobs/bpm: %v", err)
+	if err := os.Symlink(target, r.Artifacts[0].JobDir); err != nil {
+		t.Fatalf("symlinking jobs/bpm: %v", err)
 	}
+}
 
-	// Confirm parent is a dangling symlink
-	if _, err := os.Lstat(jobsBpmDir); err != nil {
-		t.Fatalf("expected Lstat to succeed on dangling parent: %v", err)
-	}
-	if _, err := os.Stat(jobsBpmDir); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("expected Stat to fail on dangling parent, got: %v", err)
-	}
+func TestReconcileAll_JobDirLinkIntoUnmountedDataDirUntouched(t *testing.T) {
+	root, r := setupTestRoot(t)
+	deployed := filepath.Join(root, "var", "vcap", "data", "jobs", "bpm", "deployed-digest")
+	linkJobDir(t, r, deployed)
 
 	restored, err := r.ReconcileAll()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	if len(restored) != 0 {
+		t.Fatalf("expected nothing restored, got %v", restored)
+	}
+	if target, err := os.Readlink(r.Artifacts[0].JobDir); err != nil || target != deployed {
+		t.Fatalf("expected %s to still link to %s, got %q (err: %v)", r.Artifacts[0].JobDir, deployed, target, err)
+	}
+	if _, err := os.Lstat(deployed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected nothing created under the deployed job, got: %v", err)
+	}
+}
+
+func TestReconcileAll_FallbackRestoredWhenAgentRemovesJobDirLink(t *testing.T) {
+	root, r := setupTestRoot(t)
+	linkJobDir(t, r, filepath.Join(root, "var", "vcap", "data", "jobs", "bpm", "removed-digest"))
+	if _, err := r.ReconcileAll(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if err := os.Remove(r.Artifacts[0].JobDir); err != nil {
+		t.Fatalf("removing jobs/bpm link: %v", err)
+	}
+	restored, err := r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if len(restored) != 1 || restored[0] != "bpm-bin" {
-		t.Fatalf("expected 1 restored artifact, got %d: %v", len(restored), restored)
+		t.Fatalf("expected the fallback restored, got %v", restored)
 	}
+	if fi, err := os.Lstat(r.Artifacts[0].JobDir); err != nil || !fi.IsDir() {
+		t.Fatalf("expected %s to be a directory, got fi=%v, err=%v", r.Artifacts[0].JobDir, fi, err)
+	}
+}
 
-	// Verify /var/vcap/jobs/bpm is now a real directory
-	fi, err := os.Lstat(jobsBpmDir)
-	if err != nil || !fi.IsDir() {
-		t.Fatalf("expected %s to be directory, got fi=%v, err=%v", jobsBpmDir, fi, err)
+func TestReconcileAll_DeployedJobWithoutBinBpmUntouched(t *testing.T) {
+	root, r := setupTestRoot(t)
+	deployed := filepath.Join(root, "var", "vcap", "data", "jobs", "bpm", "deployed-digest")
+	if err := os.MkdirAll(deployed, 0o755); err != nil {
+		t.Fatalf("mkdir deployed job: %v", err)
 	}
+	linkJobDir(t, r, deployed)
 
-	// Verify link was restored and resolves
-	target, err := os.Readlink(r.Artifacts[0].LinkPath)
-	if err != nil || target != r.Artifacts[0].LinkTarget {
-		t.Fatalf("expected link %s to point to %s, got %s (err: %v)", r.Artifacts[0].LinkPath, r.Artifacts[0].LinkTarget, target, err)
+	restored, err := r.ReconcileAll()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if _, err := os.Stat(r.Artifacts[0].LinkPath); err != nil {
-		t.Fatalf("expected link %s to resolve successfully: %v", r.Artifacts[0].LinkPath, err)
+	if len(restored) != 0 {
+		t.Fatalf("expected nothing restored, got %v", restored)
+	}
+	if _, err := os.Lstat(filepath.Join(deployed, "bin")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected the deployed job to be untouched, got: %v", err)
+	}
+}
+
+func TestReconcileAll_JobDirLstatErrorReported(t *testing.T) {
+	root, r := setupTestRoot(t)
+	notADir := filepath.Join(root, "not-a-dir")
+	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
+		t.Fatalf("writing not-a-dir: %v", err)
+	}
+	r.Artifacts[0].JobDir = filepath.Join(notADir, "bpm")
+	r.Artifacts[0].LinkPath = filepath.Join(notADir, "bpm", "bin", "bpm")
+
+	restored, err := r.ReconcileAll()
+	if err == nil {
+		t.Fatalf("expected an error, got restored %v", restored)
+	}
+	if len(restored) != 0 {
+		t.Fatalf("expected nothing restored, got %v", restored)
 	}
 }
 
