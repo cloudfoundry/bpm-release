@@ -68,6 +68,10 @@ func stop(cmd *cobra.Command, _ []string) error {
 
 	if _, err := runcLifecycle.StatProcess(bpmCfg); lifecycle.IsNotExist(err) {
 		logger.Info("job-already-stopped")
+		if err := runcLifecycle.RemovePidFile(logger, bpmCfg); err != nil {
+			logger.Error("failed-to-remove-pidfile", err)
+			return fmt.Errorf("failed to remove pid file: %s", err)
+		}
 		return nil
 	} else if err != nil {
 		logger.Error("failed-to-get-job", err)
