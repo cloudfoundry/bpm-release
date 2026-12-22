@@ -16,10 +16,13 @@
 package client_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -328,6 +331,53 @@ exit 1
 
 				Expect(state).To(BeNil())
 			})
+		})
+	})
+
+	Describe("ExecCommand", func() {
+		var tempDir string
+
+		BeforeEach(func() {
+			tempDir = GinkgoT().TempDir()
+		})
+
+		fakeRunc := func(script string) *client.RuncClient {
+			fakeRuncPath := filepath.Join(tempDir, "fake-runc")
+			Expect(os.WriteFile(fakeRuncPath, []byte(script), 0700)).To(Succeed())
+			return client.NewRuncClient(fakeRuncPath, "/runc-root", false)
+		}
+
+		It("runs without a tty or shell using the process context", func() {
+			runcClient = fakeRunc("#!/bin/sh\n[ \"$1\" = --root ] && [ \"$3\" = exec ] && [ \"$4\" = --process ] && [ \"$6\" = job.proc ] || exit 4\ncat \"$5\"\n")
+
+			process := specs.Process{
+				User: specs.User{UID: 1000, GID: 1000},
+				Env:  []string{"KEY=value"},
+				Cwd:  "/var/vcap/jobs/example",
+			}
+			var output bytes.Buffer
+			Expect(runcClient.ExecCommand(context.Background(), "job.proc", process, []string{"/bin/ready-check"}, &output, &output)).To(Succeed())
+			Expect(output.String()).To(MatchJSON(`{"user":{"uid":1000,"gid":1000},"args":["/bin/ready-check"],"env":["KEY=value"],"cwd":"/var/vcap/jobs/example"}`))
+		})
+
+		It("reports a failing command", func() {
+			runcClient = fakeRunc("#!/bin/sh\necho nope >&2\nexit 3\n")
+
+			var output bytes.Buffer
+			err := runcClient.ExecCommand(context.Background(), "job.proc", specs.Process{}, []string{"/bin/false"}, &output, &output)
+			Expect(err).To(HaveOccurred())
+			Expect(output.String()).To(Equal("nope\n"))
+		})
+
+		It("sends SIGTERM to runc and returns when the context is cancelled", func() {
+			runcClient = fakeRunc("#!/bin/sh\ntrap 'exit 7' TERM\nwhile true; do sleep 0.1; done\n")
+
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(300*time.Millisecond, cancel)
+			started := time.Now()
+			err := runcClient.ExecCommand(ctx, "job.proc", specs.Process{}, []string{"/bin/sleep", "60"}, &bytes.Buffer{}, &bytes.Buffer{})
+			Expect(err).To(HaveOccurred())
+			Expect(time.Since(started)).To(BeNumerically("<", 5*time.Second))
 		})
 	})
 })

@@ -16,6 +16,7 @@
 package lifecycle
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -71,6 +72,7 @@ type RuncClient interface {
 	CreateBundle(bundlePath string, jobSpec specs.Spec, user specs.User) error
 	RunContainer(pidFilePath, bundlePath, containerID string, detach bool, stdout, stderr io.Writer) (int, error)
 	Exec(containerID, command string, stdin io.Reader, stdout, stderr io.Writer) error
+	ExecCommand(ctx context.Context, containerID string, process specs.Process, command []string, stdout, stderr io.Writer) error
 	ContainerState(containerID string) (*specs.State, error)
 	ListContainers() ([]client.ContainerState, error)
 	SignalContainer(containerID string, signal client.Signal) error
@@ -211,6 +213,20 @@ func (j *RuncLifecycle) StatProcess(cfg *config.BPMConfig) (*models.Process, err
 
 func (j *RuncLifecycle) OpenShell(cfg *config.BPMConfig, stdin io.Reader, stdout, stderr io.Writer) error {
 	return j.runcClient.Exec(cfg.ContainerID(), "/bin/bash", stdin, stdout, stderr)
+}
+
+// RunCheck runs a ready_check command inside the process's container and
+// returns nil only if it exits 0.
+func (j *RuncLifecycle) RunCheck(ctx context.Context, logger lager.Logger, cfg *config.BPMConfig, procCfg *config.ProcessConfig, command []string, stdout, stderr io.Writer) error {
+	user, err := j.userFinder.Lookup(usertools.VcapUser)
+	if err != nil {
+		return err
+	}
+	spec, err := j.runcAdapter.BuildSpec(logger, cfg, procCfg, user)
+	if err != nil {
+		return err
+	}
+	return j.runcClient.ExecCommand(ctx, cfg.ContainerID(), *spec.Process, command, stdout, stderr)
 }
 
 func (j *RuncLifecycle) ListProcesses() ([]*models.Process, error) {
