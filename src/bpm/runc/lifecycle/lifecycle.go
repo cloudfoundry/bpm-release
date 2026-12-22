@@ -284,6 +284,12 @@ func (j *RuncLifecycle) RemoveProcess(logger lager.Logger, cfg *config.BPMConfig
 		return err
 	}
 
+	return j.RemovePidFile(logger, cfg)
+}
+
+// RemovePidFile deletes a pid file that may be left over without a container.
+// It does not fail if there is none.
+func (j *RuncLifecycle) RemovePidFile(logger lager.Logger, cfg *config.BPMConfig) error {
 	logger.Info("deleting-pidfile")
 	return j.deleteFile(cfg.PidFile().External())
 }
