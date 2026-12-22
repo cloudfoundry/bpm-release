@@ -49,7 +49,10 @@ directory of your job.
 | `additional_volumes` | volume[]         | No            | A list of additional volumes to mount inside this process. The paths which can be used are restricted (see volume note below). |
 | `unsafe`             | unsafe           | No            | The unsafe configuration for this process (see below).                                                                         |
 | `shutdown_signal`    | string           | No            | The first signal to send to the process when trying to shut it down. Can be either `TERM` or `INT`. Defaults to `TERM`.        |
+| `ready_check`        | ready_check      | No            | A command, with an `executable` and optional `args`, that BPM runs in the container to decide the process is ready ([details][ready]). |
+| `ready_timeout`      | string           | No            | How long a process may take to become ready, as a duration such as `90s`. Defaults to `5m`.                                     |
 
+[ready]: bpm.md#waiting-for-a-process-to-be-ready
 [capabilities]: http://man7.org/linux/man-pages/man7/capabilities.7.html
 
 #### `hooks` Schema
