@@ -1003,7 +1003,7 @@ var _ = Describe("RuncAdapter", func() {
 				})
 			})
 
-			It("wraps the process with tini from BPM_PACKAGE_DIR and leaves mounts identical to unset", func() {
+			It("wraps the process with tini from BPM_PACKAGE_DIR without mounting it", func() {
 				spec, err := runcAdapter.BuildSpec(logger, bpmCfg, procCfg, user)
 				Expect(err).NotTo(HaveOccurred())
 
@@ -1013,7 +1013,13 @@ var _ = Describe("RuncAdapter", func() {
 
 				Expect(unsetSpec.Process.Args[0]).To(Equal("/var/vcap/packages/bpm/bin/tini"))
 				Expect(spec.Process.Args[0]).To(Equal("/usr/libexec/bpm/bin/tini"))
-				Expect(spec.Mounts).To(ConsistOf(unsetSpec.Mounts))
+				Expect(spec.Mounts).NotTo(ContainElement(HaveField("Source", HavePrefix("/usr/libexec/bpm"))))
+				Expect(spec.Mounts).To(HaveMount(specs.Mount{
+					Destination: "/usr",
+					Type:        "bind",
+					Source:      "/usr",
+					Options:     []string{"nosuid", "nodev", "exec", "bind", "ro"},
+				}))
 			})
 		})
 
