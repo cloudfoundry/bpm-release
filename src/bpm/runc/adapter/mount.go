@@ -66,6 +66,14 @@ func AllowWrites() MountOption {
 	}
 }
 
+// AllowDevices allows device nodes on a mount to be opened. It maps to the
+// dev/nodev mount option.
+func AllowDevices() MountOption {
+	return func(options *mountOptions) {
+		options.dev = true
+	}
+}
+
 // WithRecursiveBind mounts other bind mounts in the source to the destination
 // recursively. It maps to the bind/rbind mount option.
 func WithRecursiveBind() MountOption {
@@ -132,13 +140,20 @@ func newMountDedup(logger lager.Logger) *dedupMounts {
 
 func (d *dedupMounts) addMounts(ms []specs.Mount) {
 	for _, mount := range ms {
-		dst := mount.Destination
-		if _, ok := d.set[dst]; ok {
-			d.logger.Info("duplicate-mount", lager.Data{"mount": dst})
-			continue
-		}
-		d.set[dst] = mount
+		d.addMount(mount)
 	}
+}
+
+// addMount reports whether the mount was added. The first mount for a
+// destination is kept.
+func (d *dedupMounts) addMount(mount specs.Mount) bool {
+	dst := mount.Destination
+	if _, ok := d.set[dst]; ok {
+		d.logger.Info("duplicate-mount", lager.Data{"mount": dst})
+		return false
+	}
+	d.set[dst] = mount
+	return true
 }
 
 func (d *dedupMounts) mounts() []specs.Mount {

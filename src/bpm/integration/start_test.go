@@ -16,6 +16,7 @@
 package integration_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -29,6 +30,7 @@ import (
 	"github.com/onsi/gomega/gexec"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	uuid "github.com/satori/go.uuid"
+	"golang.org/x/sys/unix"
 
 	"bpm/bosh"
 	"bpm/config"
@@ -494,6 +496,66 @@ var _ = Describe("start", func() {
 
 			Eventually(stdout).Should(BeAnExistingFile())
 			Eventually(fileContents(stdout)).Should(ContainSubstring("i am a random file"))
+		})
+	})
+
+	Context("when an unrestricted volume is a device node", func() {
+		var device string
+
+		BeforeEach(func() {
+			// The FUSE device is not one of the devices runc allows by default.
+			device = filepath.Join(boshRoot, "fuse")
+			Expect(unix.Mknod(device, unix.S_IFCHR, int(unix.Mkdev(10, 229)))).To(Succeed())
+			Expect(os.Chmod(device, 0666)).To(Succeed())
+
+			f, err := os.Open(device)
+			if errors.Is(err, unix.ENODEV) || errors.Is(err, unix.ENXIO) {
+				Skip("the host has no FUSE driver")
+			}
+			Expect(err).NotTo(HaveOccurred())
+			Expect(f.Close()).To(Succeed())
+
+			cfg.Processes[0].Args = []string{"-c", fmt.Sprintf(
+				`(: < %[1]s) && echo "read allowed" || echo "read denied"; `+
+					`(: > %[1]s) && echo "write allowed" || echo "write denied"`,
+				device,
+			)}
+		})
+
+		startAndReadStdout := func() {
+			session, err := gexec.Start(command, GinkgoWriter, GinkgoWriter)
+			Expect(err).NotTo(HaveOccurred())
+			<-session.Exited
+			Expect(session).To(gexec.Exit(0))
+
+			Eventually(stdout).Should(BeAnExistingFile())
+			Eventually(fileContents(stdout)).Should(ContainSubstring("write "))
+		}
+
+		Context("and the volume is writable", func() {
+			BeforeEach(func() {
+				cfg.Processes[0].Unsafe = &config.Unsafe{
+					UnrestrictedVolumes: []config.Volume{{Path: device, Writable: true}},
+				}
+			})
+
+			It("lets the process open the device for reading and writing", func() {
+				startAndReadStdout()
+				Expect(fileLines(stdout)()).To(Equal([]string{"read allowed", "write allowed"}))
+			})
+		})
+
+		Context("and the volume is not writable", func() {
+			BeforeEach(func() {
+				cfg.Processes[0].Unsafe = &config.Unsafe{
+					UnrestrictedVolumes: []config.Volume{{Path: device}},
+				}
+			})
+
+			It("lets the process open the device for reading only", func() {
+				startAndReadStdout()
+				Expect(fileLines(stdout)()).To(Equal([]string{"read allowed", "write denied"}))
+			})
 		})
 	})
 })
