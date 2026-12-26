@@ -16,6 +16,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
@@ -147,6 +149,39 @@ func (c *RuncClient) Exec(containerID, command string, stdin io.Reader, stdout, 
 	return runcCmd.Run()
 }
 
+// ExecCommand runs command (an executable path plus args) inside the container
+// without a tty or shell, using process for the user, environment and working
+// directory. A failing command is reported as an *exec.ExitError. When ctx is
+// cancelled, runc is sent SIGTERM, which it forwards to the command.
+func (c *RuncClient) ExecCommand(ctx context.Context, containerID string, process specs.Process, command []string, stdout, stderr io.Writer) error {
+	process.Args = command
+	process.Terminal = false
+	data, err := json.Marshal(process)
+	if err != nil {
+		return err
+	}
+	processFile, err := os.CreateTemp("", "bpm-runc-exec-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(processFile.Name()) //nolint:errcheck
+	if _, err := processFile.Write(data); err != nil {
+		processFile.Close() //nolint:errcheck
+		return err
+	}
+	if err := processFile.Close(); err != nil {
+		return err
+	}
+
+	runcCmd := c.buildCmdContext(ctx, "exec", "--process", processFile.Name(), containerID)
+	runcCmd.Stdout = stdout
+	runcCmd.Stderr = stderr
+	runcCmd.Cancel = func() error { return runcCmd.Process.Signal(syscall.SIGTERM) }
+	runcCmd.WaitDelay = time.Second
+
+	return runcCmd.Run()
+}
+
 // ContainerState returns the following:
 //   - state, nil if the job is running,and no errors were encountered.
 //   - nil,nil if the container state is not running and no other errors were encountered
@@ -233,11 +268,15 @@ func (*RuncClient) DestroyBundle(bundlePath string) error {
 }
 
 func (c *RuncClient) buildCmd(command string, extra ...string) *exec.Cmd {
+	return c.buildCmdContext(context.Background(), command, extra...)
+}
+
+func (c *RuncClient) buildCmdContext(ctx context.Context, command string, extra ...string) *exec.Cmd {
 	args := []string{"--root", c.runcRoot}
 	if c.inSystemd {
 		args = append(args, "--systemd-cgroup")
 	}
 	args = append(args, command)
 	args = append(args, extra...)
-	return exec.Command(c.runcPath, args...)
+	return exec.CommandContext(ctx, c.runcPath, args...)
 }

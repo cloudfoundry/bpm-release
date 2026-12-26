@@ -621,6 +621,14 @@ var _ = Describe("RuncJobLifecycle", func() {
 		})
 	})
 
+	Describe("RemovePidFile", func() {
+		It("deletes only the pid file", func() {
+			Expect(runcLifecycle.RemovePidFile(logger, bpmCfg)).To(Succeed())
+
+			Expect(fakeFileRemover.deletedFiles).To(ConsistOf(bpmCfg.PidFile().External()))
+		})
+	})
+
 	Describe("RemoveProcess", func() {
 		It("deletes the container", func() {
 			fakeRuncClient.

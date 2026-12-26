@@ -2,6 +2,16 @@
 This changelog has not been kept up to date past `v1.1.8`.
 For the most current changelog, please see the [release notes](https://github.com/cloudfoundry/bpm-release/releases) on github.
 
+## Unreleased
+
+* `bpm start --wait-ready` waits until the process is running and its
+  `ready_check` passes before returning. Processes may configure `ready_check`
+  and `ready_timeout` in `bpm.yml`; `ready_check` has an `executable` and
+  optional `args`, like a process, and `ready_timeout` defaults to five
+  minutes. `bpm start` without the flag is unchanged. Before returning it
+  rewrites a missing or stale pid file to name the container's init process.
+* `bpm stop` removes a leftover pid file when no container exists.
+
 # v1.1.8
 
 * move runc state onto tmpfs

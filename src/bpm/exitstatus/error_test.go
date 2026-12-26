@@ -17,6 +17,7 @@ package exitstatus_test
 
 import (
 	"errors"
+	"syscall"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -65,6 +66,19 @@ var _ = Describe("exit status", func() {
 				status := exitstatus.FromError(err)
 				Expect(status).To(Equal(1))
 			})
+		})
+	})
+
+	Describe("for a signal", func() {
+		It("uses the shell convention of 128 plus the signal number", func() {
+			cause := errors.New("interrupted")
+
+			term := exitstatus.ForSignal(syscall.SIGTERM, cause)
+			Expect(term.Status).To(Equal(143))
+			Expect(term.Err).To(Equal(cause))
+			Expect(exitstatus.FromError(term)).To(Equal(143))
+
+			Expect(exitstatus.ForSignal(syscall.SIGINT, cause).Status).To(Equal(130))
 		})
 	})
 })

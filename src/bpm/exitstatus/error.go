@@ -18,7 +18,10 @@
 // deep callstack as a single error wrapping will cause this to break.
 package exitstatus
 
-import "fmt"
+import (
+	"fmt"
+	"syscall"
+)
 
 // Error represents an error and an associated exit status to propagate.
 type Error struct {
@@ -43,4 +46,10 @@ func FromError(err error) int {
 	default:
 		return 1
 	}
+}
+
+// ForSignal returns an Error with the status a shell reports for a process
+// that was terminated by sig: 128 plus the signal number.
+func ForSignal(sig syscall.Signal, err error) *Error {
+	return &Error{Status: 128 + int(sig), Err: err}
 }

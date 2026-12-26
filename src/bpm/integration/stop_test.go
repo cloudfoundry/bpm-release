@@ -183,6 +183,22 @@ var _ = Describe("stop", func() {
 		})
 	})
 
+	Context("when no container exists but a pid file is left over", func() {
+		It("removes the pid file and exits 0", func() {
+			Expect(runcCommand(runcRoot, "delete", "--force", containerID).Run()).To(Succeed())
+			pidFile := filepath.Join(boshRoot, "sys", "run", "bpm", job, fmt.Sprintf("%s.pid", job))
+			Expect(os.WriteFile(pidFile, []byte("12345"), 0644)).To(Succeed())
+
+			session, err := gexec.Start(command, GinkgoWriter, GinkgoWriter)
+			Expect(err).ShouldNot(HaveOccurred())
+			<-session.Exited
+
+			Expect(session).To(gexec.Exit(0))
+			Expect(pidFile).NotTo(BeAnExistingFile())
+			Expect(fileContents(bpmLog)()).To(ContainSubstring("job-already-stopped"))
+		})
+	})
+
 	Context("when the job-process does not exist", func() {
 		BeforeEach(func() {
 			bpmLog = filepath.Join(boshRoot, "sys", "log", "non-existent", "bpm.log")
