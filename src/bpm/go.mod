@@ -3,13 +3,13 @@ module bpm
 go 1.26.12
 
 require (
-	code.cloudfoundry.org/bytefmt v0.103.0
-	code.cloudfoundry.org/clock v1.101.0
-	code.cloudfoundry.org/lager/v3 v3.100.0
+	code.cloudfoundry.org/bytefmt v0.104.0
+	code.cloudfoundry.org/clock v1.102.0
+	code.cloudfoundry.org/lager/v3 v3.101.0
 	github.com/kr/pty v1.1.8
 	github.com/moby/sys/mountinfo v0.8.0
-	github.com/onsi/ginkgo/v2 v2.40.2
-	github.com/onsi/gomega v1.47.2
+	github.com/onsi/ginkgo/v2 v2.41.2
+	github.com/onsi/gomega v1.47.8
 	github.com/opencontainers/cgroups v0.1.2
 	github.com/opencontainers/runtime-spec v1.3.0
 	github.com/satori/go.uuid v1.2.0
@@ -28,7 +28,7 @@ require (
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.4 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
+	github.com/google/pprof v0.0.0-20261230204839-d7239a2d8d7f // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/moby/sys/userns v0.2.1 // indirect
 	github.com/openzipkin/zipkin-go v0.4.3 // indirect
